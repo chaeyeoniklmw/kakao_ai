@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>자원도감 AI 테스트</title>
+<style>
+  :root { --bg:#faf8f4; --card:#fff; --ink:#222; --muted:#777; --line:#e4dfd6; --accent:#2f6f4f; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: -apple-system, "Apple SD Gothic Neo", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px 80px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 20px; font-size: 14px; }
+  section { background: var(--card); border:1px solid var(--line); border-radius: 12px; padding: 18px; margin-bottom: 16px; }
+  h2 { font-size: 16px; margin: 0 0 12px; }
+  label { display:block; font-size: 13px; color: var(--muted); margin: 10px 0 4px; }
+  input[type=text], textarea, select { width:100%; padding: 8px 10px; border:1px solid var(--line); border-radius: 8px; font: inherit; }
+  .grid2 { display:grid; grid-template-columns: 1fr 1fr; gap: 0 12px; }
+  .thumbs { display:flex; gap:8px; flex-wrap: wrap; margin-top: 8px; }
+  .thumbs img { width: 90px; height: 90px; object-fit: cover; border-radius: 8px; border:1px solid var(--line); }
+  button { background: var(--accent); color:#fff; border:0; border-radius: 8px; padding: 10px 18px; font: inherit; cursor:pointer; margin-top: 14px; }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .err { color: #b3261e; white-space: pre-wrap; }
+  .feat { display:flex; gap: 8px; align-items:flex-start; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: 14px; }
+  .feat small { color: var(--muted); }
+  .badge { font-size: 11px; padding: 1px 6px; border-radius: 999px; background:#eee; margin-left: 4px; }
+  .scenes { display:grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .scene { border:1px solid var(--line); border-radius: 12px; overflow:hidden; background:#fff; }
+  .scene img { width:100%; display:block; aspect-ratio: 4/3; object-fit: cover; background:#f0ede6; }
+  .scene .body { padding: 12px; font-size: 14px; }
+  .scene .type { font-weight: 700; color: var(--accent); }
+  .scene .title { font-weight: 600; margin: 4px 0; }
+  .scene .says { font-style: italic; color: #8a5a2b; margin: 4px 0 6px; }
+  .scene .meta { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .empty { aspect-ratio: 4/3; display:flex; align-items:center; justify-content:center; color: var(--muted); padding: 16px; text-align:center; background:#f4f1ea; }
+  @media (max-width: 760px) { .scenes, .grid2 { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>자원도감 AI</h1>
+  <p class="sub">소재 사진과 정보를 넣으면 바로 탐색 · 변형 · 조합 세 가지 놀이 장면 이미지를 만듭니다.</p>
+
+  <section>
+    <h2>1. 소재 입력</h2>
+    <label>소재 사진 (선택, 0~5장 · 없으면 아래 이름과 생김새 설명으로 그립니다)</label>
+    <input type="file" id="photos" accept="image/*" multiple>
+    <div class="thumbs" id="thumbs"></div>
+    <div class="grid2">
+      <div><label>소재 이름</label><input type="text" id="name" placeholder="예: PVC 배관 연결부품"></div>
+      <div><label>수량</label><input type="text" id="quantity" placeholder="예: 약 500개"></div>
+      <div><label>크기</label><input type="text" id="size" placeholder="예: 지름 3cm"></div>
+      <div><label>재질</label><input type="text" id="material_type" placeholder="예: 플라스틱"></div>
+    </div>
+    <label>생김새 설명 (사진이 없을 때 중요)</label>
+    <textarea id="description" rows="2" placeholder="예: 흰색 얇은 부직포, 손으로 당기면 살짝 늘어남, 폭 40cm 롤로 감겨 있음"></textarea>
+    <label>메모</label>
+    <textarea id="memo" rows="2" placeholder="예: 생산 후 남은 재고"></textarea>
+    <div class="grid2">
+      <div><label>창의성</label>
+        <select id="creativity">
+          <option value="safe">안정 — 검증된 놀이 패턴 위주 (빠름)</option>
+          <option value="balanced" selected>균형 — 아이 4명의 시점 반영</option>
+          <option value="wild">과감 — 아이 6명의 시점, 엉뚱함 우선</option>
+        </select></div>
+      <div><label>교사의 질문 (선택)</label><input type="text" id="provocation" placeholder="예: 이 원단이 살아 있다면?"></div>
+    </div>
+    <button id="generateBtn">놀이 장면 만들기</button>
+    <div class="status" id="s1"></div>
+  </section>
+
+  <section id="resultSec" hidden>
+    <h2>2. 놀이 장면</h2>
+    <div class="scenes" id="scenes"></div>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let files = [];
+
+$("photos").addEventListener("change", (e) => {
+  files = [...e.target.files].slice(0, 5);
+  $("thumbs").innerHTML = "";
+  files.forEach((f) => {
+    const img = document.createElement("img");
+    img.src = URL.createObjectURL(f);
+    $("thumbs").appendChild(img);
+  });
+});
+
+// 긴 변 2000px 이하 JPEG로 축소 (요청 25MB 제한, HEIC 등 형식 통일)
+async function shrink(file) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * scale); c.height = Math.round(bmp.height * scale);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return await new Promise((r) => c.toBlob(r, "image/jpeg", 0.9));
+}
+
+async function photoForm() {
+  const fd = new FormData();
+  for (const [i, f] of files.entries()) fd.append("photos", await shrink(f), `photo${i + 1}.jpg`);
+  return fd;
+}
+
+async function post(url, fd) {
+  const r = await fetch(url, { method: "POST", body: fd });
+  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  return r.json();
+}
+
+function timer(el, msg) {
+  const t0 = Date.now();
+  el.className = "status";
+  const id = setInterval(() => el.textContent = `${msg} (${Math.round((Date.now() - t0) / 1000)}초)`, 500);
+  return () => clearInterval(id);
+}
+
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+$("generateBtn").onclick = async () => {
+  if (!files.length && !$("name").value.trim() && !$("description").value.trim()) {
+    $("s1").textContent = "사진을 올리거나, 소재 이름이나 생김새 설명을 입력하세요."; return;
+  }
+  $("generateBtn").disabled = true;
+  const stop = timer($("s1"), "소재를 읽고 놀이 장면을 그리는 중… 3~5분 걸립니다");
+  try {
+    const fd = await photoForm();
+    for (const k of ["name", "description", "quantity", "size", "material_type", "memo", "creativity", "provocation"]) {
+      const v = $(k).value.trim(); if (v) fd.append(k, v);
+    }
+    const res = await post("/generate", fd);
+    stop(); $("s1").textContent = `완료 (${res.seconds}초)`;
+    renderScenes(res.scenes);
+  } catch (e) {
+    stop(); $("s1").className = "status err"; $("s1").textContent = "생성 실패: " + e.message;
+  } finally { $("generateBtn").disabled = false; }
+};
+
+function renderScenes(scenes) {
+  const box = $("scenes"); box.innerHTML = "";
+  scenes.forEach((s) => {
+    const el = document.createElement("div"); el.className = "scene";
+    const img = s.image_url
+      ? `<a href="${esc(s.image_url)}" target="_blank"><img src="${esc(s.image_url)}" alt="${esc(s.type)} 장면"></a>`
+      : `<div class="empty">${esc(s.caption)}</div>`;
+    el.innerHTML = `${img}<div class="body">
+      <div class="type">${esc(s.type)}</div>
+      ${s.title ? `<div class="title">${esc(s.title)}</div>` : ""}
+      ${s.child_says ? `<div class="says">“${esc(s.child_says)}”</div>` : ""}
+      ${s.image_url && s.caption ? `<div>${esc(s.caption)}</div>` : ""}
+      ${s.child_logic ? `<div class="meta">아이의 논리: ${esc(s.child_logic)}</div>` : ""}
+      ${s.next_play ? `<div class="meta">다음 놀이: ${esc(s.next_play)}</div>` : ""}
+      ${s.check_before_use?.length ? `<div class="meta">사용 전 확인: ${esc(s.check_before_use.join(", "))}</div>` : ""}
+      ${s.image_url ? `<div class="meta">검수 ${s.verified ? "통과" : "미통과"} · 시도 ${s.attempts}회</div>` : ""}
+    </div>`;
+    box.appendChild(el);
+  });
+  $("resultSec").hidden = false;
+  $("resultSec").scrollIntoView({ behavior: "smooth" });
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,465 @@
+# 자원도감 AI 개발자 가이드
+
+> 대상: 이 AI 서버를 실행·수정·배포하거나 Spring Boot 백엔드와 연결하는 개발자
+> 결과를 테스트만 하는 사람은 [사용자 가이드](USER_GUIDE.md)를, 단계별 프롬프트 입력 원칙은 [README](../README.md)를 보세요.
+
+---
+
+## 1. 한눈에 보기
+
+FastAPI 서버 하나가 **텍스트 모델(Gemini Flash) → 이미지 모델(Nano Banana)** 순서의 다단계 파이프라인을 실행합니다. 모든 모델 호출은 **BAZE API Gateway**를 거칩니다.
+
+```
+                         ┌──────────────────────── FastAPI (app.py) ─────────────────────────┐
+ Spring Boot / 웹 화면 ──▶│ POST /generate                                                     │
+   multipart/form-data   │   └─ run_in_threadpool(pipeline.generate_from_input)               │
+                         │        ① analyze_material      ── Flash (사진 있으면 이미지 입력)   │
+                         │        ② auto_confirm           ── 코드                              │
+                         │        ②.5 imagine_children     ── Flash (creativity≠safe)         │──▶ BAZE /gemini/v1beta/...
+                         │        ③ ideate                 ── Flash                             │
+                         │        ④ score → pick_best      ── Flash + 코드                      │
+                         │        ┌ 유형 3개 병렬 (ThreadPoolExecutor) ───────────────┐          │
+                         │        │ ⑤ write_brief  ── Flash                           │          │
+                         │        │ ⑥ render       ── Nano Banana  ─────────────────────────────▶ BAZE /images/generate/
+                         │        │ ⑦ verify       ── Flash  (fail → ⑤ 재시도, 최대 2회) │          │
+                         │        └──────────────────────────────────────────────────┘          │
+                         │   └─ outputs/<run_id>/ 에 이미지 + result.json 저장                    │
+                         │   └─ JSON 응답 (image_url은 /outputs 정적 경로)                        │
+                         └────────────────────────────────────────────────────────────────────┘
+```
+
+| 구분 | 내용 |
+|---|---|
+| 언어/프레임워크 | Python 3.10, FastAPI, Pydantic v2 |
+| 텍스트 모델 | `TEXT_MODEL` (기본 `gemini-3.8-flash`), 구조화 출력(JSON Schema) |
+| 이미지 모델 | `IMAGE_MODEL` (기본 `gemini-nano-banana-2.1`) |
+| 게이트웨이 | BAZE (`https://factchat-cloud.mindlogic.ai/v1/gateway`) |
+| 상태 저장 | 없음 (요청 단위로 독립). 결과만 `outputs/`에 파일로 저장 |
+| 사례 DB | `data/case_cards.json` (운영 시 MySQL JSON 컬럼 예정) |
+
+---
+
+## 2. 저장소 구조
+
+```
+jawon-ai/
+├── app.py                    # FastAPI 엔드포인트, 결과 저장, 정적 파일 서빙
+├── pipeline.py               # 단계별 모델 호출 함수 + 전체 흐름 + 설정 상수
+├── schemas.py                # 단계별 입출력 Pydantic 모델 (= Gemini response_schema)
+├── prompts/                  # 단계별 시스템 프롬프트 (코드와 분리, 수정 빈도 가장 높음)
+│   ├── _shared_play_types.md #   탐색·변형·조합 정의 + 원칙. {{PLAY_TYPES}}로 모든 단계에 삽입
+│   ├── 00_case_extract.md    #   ⓪ 사례 자료 → CaseCard
+│   ├── 01_analyze.md         #   ① 소재 → 놀이 가능 성질 3그룹
+│   ├── 02_child_voices.md    #   ②.5 아이 시점 발산
+│   ├── 03_ideate.md          #   ③ 아이디어 발산
+│   ├── 04_select.md          #   ④ 채점 루브릭
+│   ├── 05_brief.md           #   ⑤ 이미지 프롬프트 가변부 (영문)
+│   ├── 06_render_template.txt#   ⑥ 이미지 프롬프트 고정 템플릿
+│   └── 07_verify.md          #   ⑦ 생성 이미지 검수
+├── data/case_cards.json      # 사례 DB 시드 (ZA-001 기저귀 원단 사례)
+├── static/index.html         # 테스트용 웹 화면 (GET /)
+├── test_materials/           # 테스트 소재 세트 (photo.jpg + material.json)
+├── run_tests.py              # test_materials → /generate 일괄 실행
+├── check_baze.py             # 게이트웨이 연결 확인
+├── docs/                     # 사용자·개발자 가이드
+├── requirements.txt
+├── .env.example              # 환경변수 템플릿 (실제 키는 .env, Git 제외)
+└── outputs/                  # 생성 결과 (Git 제외)
+```
+
+---
+
+## 3. 로컬 개발 환경
+
+### 설치
+
+```bash
+python3.10 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install -r requirements.txt
+```
+
+```bash
+cp .env.example .env
+```
+
+`.env`에 BAZE 키를 넣습니다.
+
+### 환경변수
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `BAZE_API_KEY` | (필수) | 없으면 `pipeline.py` import 시점에 `KeyError` |
+| `BAZE_BASE` | `https://factchat-cloud.mindlogic.ai/v1/gateway` | 게이트웨이 주소 |
+| `TEXT_MODEL` | `gemini-3.8-flash` | ①⑤⑦⓪ 분석·브리프·검수 |
+| `IDEA_MODEL` | `TEXT_MODEL`과 같음 | ②.5③④ 아이 시점·발산·채점. **`gemini-4-carbon` + thinking high는 게이트웨이 504 타임아웃 발생 이력 있음** |
+| `IMAGE_MODEL` | `gemini-nano-banana-2.1` | ⑥ 렌더링. 비교용 `gemini-3.1-flash-image-preview`, 빠른 초안 `gemini-3.1-flash-lite-image` |
+| `IMAGE_SIZE` | `1K` | `1K` / `2K` / `4K` |
+| `IMAGE_ASPECT` | `4:3` | 이미지 비율 |
+
+`.env`는 `python-dotenv`가 자동으로 읽습니다. 값에 쉘 명령 같은 잘못된 줄이 있으면 `could not parse statement` 경고가 납니다.
+
+### 실행과 확인
+
+```bash
+.venv/bin/uvicorn app:app --port 8000 --reload
+```
+
+`--reload`를 붙이면 `.py` 수정 시 자동 재시작됩니다. **프롬프트(`.md`)는 요청마다 파일에서 읽으므로 재시작 없이 바로 반영됩니다.** (`load_prompt`가 매 호출 시 `read_text`)
+
+```bash
+.venv/bin/python check_baze.py
+```
+
+키 → 모델 목록 → 텍스트 호출 → 구조화 출력 순서로 확인합니다. `--image`를 붙이면 이미지 1장도 생성합니다(크레딧 차감).
+
+| 주소 | 내용 |
+|---|---|
+| `http://localhost:8000/` | 테스트 웹 화면 |
+| `http://localhost:8000/docs` | Swagger UI (파일 업로드 포함 테스트 가능) |
+| `http://localhost:8000/outputs/<run_id>/…` | 생성 결과 정적 파일 |
+
+---
+
+## 4. API 명세
+
+### 4.1 `POST /generate` — 원스텝 (입력 → 이미지 3장)
+
+사용자 확인 단계를 코드(`auto_confirm`)로 대신해, 한 번의 요청으로 끝까지 실행합니다. **동기 요청이며 3~7분 걸립니다.** 클라이언트 타임아웃을 10분 이상으로 잡으세요.
+
+**요청** `multipart/form-data`
+
+| 필드 | 타입 | 필수 | 설명 |
+|---|---|---|---|
+| `photos` | file[] | 선택 (0~5) | `image/jpeg·png·webp·heic·heif`. 첫 장이 대표, 렌더링 참조는 앞 3장. 요청 본문 25MB 제한 → 긴 변 2000px 이하 권장 |
+| `name` | string | 조건부 | 사진이 없으면 `name`·`description` 중 하나 필수 |
+| `description` | string | 조건부 | 생김새(색·모양·질감·두께). 사진이 없을 때 이미지의 유일한 근거 |
+| `quantity`, `size`, `material_type`, `industry`, `memo` | string | 선택 | |
+| `creativity` | `safe`·`balanced`·`wild` | 선택 (기본 `balanced`) | [6장](#6-창의성-설계) |
+| `provocation` | string | 선택 | 교사의 질문. ②.5 단계에 전달 |
+
+```bash
+curl -s -m 900 \
+  -F "photos=@test_materials/03_zipper_scraps/photo.jpg;type=image/jpeg" \
+  --form-string "name=봉제 지퍼 자투리" \
+  --form-string "description=남색·코랄·겨자색 테이프에 금속 이빨, 슬라이더로 열고 닫힘" \
+  --form-string "creativity=wild" \
+  http://127.0.0.1:8000/generate
+```
+
+**응답 200**
+
+```json
+{
+  "run_id": "20261124-173134",
+  "seconds": 321,
+  "photos": 1,
+  "creativity": "balanced",
+  "scenes": [
+    {
+      "type": "변형",
+      "title": "쩍 벌어지는 아기 악어 입 인형",
+      "made_thing": "아기 악어",
+      "child_logic": "의인화",
+      "child_says": "선생님, 이 지퍼 물어요! 금니가 뾰족뾰족 난 아기 악어예요!",
+      "caption": "지퍼의 금속 이빨을 반쯤 열어 책상 모서리를 덥석 무는 아기 악어 인형 놀이를 하고 있어요.",
+      "image_url": "http://127.0.0.1:8000/outputs/20261124-173134/변형.jpg",
+      "verified": true,
+      "attempts": 1,
+      "next_play": "…",
+      "check_before_use": ["슬라이더 조작 시 아이 손가락 살이 끼이지 않도록 주의", "…"]
+    }
+  ],
+  "log_url": "http://127.0.0.1:8000/outputs/20261124-173134/result.json"
+}
+```
+
+| 응답 필드 | 설명 |
+|---|---|
+| `scenes` | 항상 3개 (탐색·변형·조합 순) |
+| `scenes[].image_url` | `null`이면 그 유형은 `MIN_TOTAL` 미달로 장면 없음. 이때 `caption`에 사유 |
+| `scenes[].child_says` | 아이 시점(②.5)에서 출발한 장면만 값이 있음 |
+| `scenes[].verified` | ⑦ 검수 5개 항목 전부 통과 여부 (코드가 재계산) |
+| `scenes[].attempts` | 렌더링 시도 횟수 (1~3) |
+
+**오류**
+
+| 코드 | 원인 |
+|---|---|
+| 400 | 지원하지 않는 이미지 형식 / 사진·이름·설명이 모두 없음 |
+| 422 | `creativity` 값 오류 등 폼 검증 실패 (FastAPI 기본) |
+| 502 | 파이프라인 내부 예외. `detail`에 `ExceptionType: message` (예: `ServerError: 504 Gateway Time-out`, `RuntimeError: BAZE 이미지 생성 실패 403`) |
+
+### 4.2 `POST /analyze` — ① 단계만
+
+| 필드 | 설명 |
+|---|---|
+| `photos` | file[] **필수** (현재 엔드포인트는 1장 이상 요구. 파이프라인 함수는 0장 허용) |
+| `user_input` | `UserMaterialInput` JSON 문자열 (예: `{"name":"…","description":"…"}`) |
+
+응답: `MaterialAnalysis` (`user_provided`, `ai_estimated[confidence, evidence]`, `unverifiable`, `notes`). Spring Boot는 이 응답을 **AI 초안**으로 그대로 저장하고, 사용자 수정본은 별도로 저장합니다.
+
+### 4.3 `POST /scenes` — ③~⑦ 단계 (사용자 확인 후)
+
+| 필드 | 설명 |
+|---|---|
+| `photos` | file[] 필수 |
+| `confirmed` | `ConfirmedMaterial` JSON 문자열 |
+
+응답: `scenes[]`(이미지는 `image_base64`), `ideas`, `scores`. **현재 `creativity`는 받지 않고 기본값 `balanced`로 동작**합니다.
+
+### 4.4 `POST /cases/extract` — ⓪ 관리자용
+
+`case_id`, `record_text`(PDF 텍스트), `team_note`, `photos` → `CaseCard` 초안. 팀 검수 후 `data/case_cards.json`에 수동 추가합니다.
+
+### 4.5 `GET /`, `GET /outputs/*`
+테스트 웹 화면과 결과 정적 파일. 운영 배포 시에는 비활성화하거나 인증 뒤에 두세요.
+
+---
+
+## 5. 파이프라인 단계 상세
+
+| 단계 | 함수 | 프롬프트 | 모델 / thinking | 입력 (`contents`) | 출력 스키마 |
+|---|---|---|---|---|---|
+| ① 분석 | `analyze_material` | `01_analyze.md` | TEXT / low, 사진 있으면 `media_resolution=HIGH` | `<user_input>`, 사진 없으면 `<photos>없음</photos>`, `[소재 사진 n]`+이미지 | `MaterialAnalysis` |
+| ② 확인 | `auto_confirm` | — | 코드 | `user_provided` 전부 + `ai_estimated` 중 `confidence != "low"` | `ConfirmedMaterial` |
+| ②.5 아이 시점 | `imagine_children` | `02_child_voices.md` (`{{N_VOICES}}`) | IDEA / high | `<confirmed_material>`, `<provocation>` | `ChildVoiceSet` |
+| ③ 발산 | `ideate` | `03_ideate.md` (`{{N_PER_TYPE}}`, `{{MIN_FROM_VOICES}}`) | IDEA / high | `<confirmed_material>`, `<case_library>`(media 제외), `<child_voices>` | `IdeaSet` (12개) |
+| ④ 채점 | `score` | `04_select.md` | IDEA / high | `<confirmed_material>`, `<case_library>`(stage 행동만), `<candidates>`(**`from_voice`·`child_logic` 제외 = 블라인드**) | `ScoreSheet` |
+| ④ 선택 | `pick_best` | — | 코드 | 점수 → `total_of` 계산 → 유형별 최고점 | `TypePick[3]` |
+| ⑤ 브리프 | `write_brief` | `05_brief.md` | TEXT / low | `<selected_scene>`, `<confirmed_material>`, `<reference_images>`, `<child_voice>`, 재시도 시 `<previous_attempt_feedback>` | `ImageBrief` (`material_look`, `scene`, `composition`, `caption_ko`) |
+| ⑥ 렌더링 | `build_image_prompt` → `render` | `06_render_template.txt` | IMAGE | 프롬프트 + `input_images`(data URL, 최대 3장) | bytes, mime |
+| ⑦ 검수 | `verify` | `07_verify.md` | TEXT / low, `media_resolution=HIGH` | 원본 사진(없으면 `<material>` 설명) + 생성 이미지 + `<brief>` | `Verification` |
+
+### 공통 호출 규칙 (`call_json`)
+- 지시문은 `system_instruction`, 데이터는 `contents`. 데이터는 `block(tag, payload)`로 XML 태그에 감쌈 → 사용자 입력이 지시로 해석되는 것을 방지.
+- `response_mime_type="application/json"` + `response_schema=<Pydantic 모델>`. 게이트웨이에서 `parsed`가 비면 텍스트에서 JSON을 직접 파싱.
+- **temperature는 지정하지 않음** (Gemini 3 권장: 기본값 1.0 유지). 다양성은 프롬프트 구조로 조절.
+- **산술·최종 판정은 코드가 함**: `total_of`, `pick_best`, `Verification.passed` 재계산.
+
+### 선택 로직 (`pick_best`)
+
+```
+total = 소재특이성×3 + 상상력×3 + 놀라움×w_surprise + 개방성×1 + 유형적합×2 + 시각화×1 + 주의사항×1 − (사례베끼기 ? 5 : 0)
+```
+
+- `type_fit == 1`인 후보는 제외
+- 유형별 최고점이 `MIN_TOTAL`(12) 미만이면 그 유형은 `idea=None` → 응답의 `image_url=null`
+- 동점이면 `material_specificity`가 높은 쪽
+
+### 렌더링·검수 루프 (`make_scene`)
+
+```
+for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
+    brief  = write_brief(idea, …, fix_hint, voice)
+    prompt = build_image_prompt(brief, n_refs)
+    image  = render(prompt, refs)
+    v      = verify(refs[0] or None, image, brief, …, material)
+    if v.passed: break
+    fix_hint = v.fix_hint                         # 영어 긍정형 문장 → 다음 브리프에 반영
+```
+
+유형 3개는 `ThreadPoolExecutor(max_workers=3)`로 병렬 실행합니다.
+
+### 사진 유무에 따른 분기
+
+| 지점 | 사진 있음 | 사진 없음 |
+|---|---|---|
+| `analyze_material` | 이미지 파트 + `media_resolution=HIGH` | `<photos>없음</photos>`, confidence ≤ medium (프롬프트 규칙) |
+| `write_brief` | "the first image"로 지칭 | "the main material" + `material_look` |
+| `build_image_prompt` | `MATERIAL_FIDELITY` = 참조 이미지 유지 문장 + `material_look` | `MATERIAL_FIDELITY` = `material_look` 묘사 문장 |
+| `render` | `input_images` 포함 (편집·합성 모드) | 텍스트만 (생성 모드) |
+| `verify` | 원본 사진과 비교 | `ConfirmedMaterial` 설명·`material_look`과 비교 |
+
+### 사례 DB (`select_cases`)
+- 사례 50건(`FULL_CONTEXT_LIMIT`) 이하: 전부 프롬프트에 포함
+- 초과: 소재 특성 단어와 `properties + transferable_patterns` 겹침 상위 5건 + 관련도 낮은 쪽에서 1건(다양성)
+- TODO: 수백 건 규모에서는 임베딩 검색으로 교체
+
+---
+
+## 6. 창의성 설계
+
+"창의적으로"라는 지시만으로는 모델이 소재의 **용도**에서 출발해 쌓기·늘어놓기로 수렴합니다. 아이는 용도를 모르고 오해하고, 몸부터 들이밀고, 규칙과 이야기를 붙입니다. 이 차이를 **구조**로 만듭니다.
+
+| 장치 | 위치 | 원리 |
+|---|---|---|
+| 역할 전환 | `02_child_voices.md` | 모델을 "기획자"가 아닌 "관찰자"로. 기질이 다른 아이 N명의 첫 반응(`says`, `first_action`, `twist`, `grows_into`)을 기록 |
+| 별도 호출 | `imagine_children` | 발산(③)과 섞이면 어른 문장으로 희석되므로 분리 |
+| 논리 목록 | `schemas.ChildLogic` (10종) | 의인화, 다른 물건으로 보기, 규모 뒤집기, 몸을 재료로, 규칙·게임, 물리 실험, 수집·분류, 엉뚱한 결합, 이야기·역할, 무너뜨리고 다시. 같은 논리 최대 2회 |
+| 출발 강제 | `03_ideate.md` `<child_voices_rules>` | 유형마다 `MIN_FROM_VOICES`개 이상은 아이 기록에서 출발, 교육 목표로 평범화 금지 |
+| 놀라움 점수 | `04_select.md` `surprise` | "어른 10명 중 8명이 떠올릴 놀이인가?" 소재와 무관한 공상은 3점 상한 |
+| 블라인드 채점 | `score()` | 후보에서 `from_voice`·`child_logic` 제거 → 출처 꼬리표로 점수가 부풀지 않게 |
+| 그림 반영 | `05_brief.md` | `<child_voice>`를 넘겨 아이의 논리가 그림에 보이게 |
+| 사람의 손잡이 | API `provocation` | 교사의 질문을 ②.5에 전달 (레지오 에밀리아의 provocation) |
+
+`pipeline.CREATIVITY`:
+
+| 모드 | `voices` | `min_from` | `w_surprise` |
+|---|---|---|---|
+| `safe` | 0 (②.5 생략) | 0 | 0 |
+| `balanced` | 4 | 1 | 2 |
+| `wild` | 6 | 2 | 4 |
+
+새 모드를 추가하려면 이 딕셔너리에 항목을 넣고, `app.py`의 `creativity: Literal[…]`과 `static/index.html`의 `<select>`, `run_tests.py`의 `choices`에도 추가합니다.
+
+---
+
+## 7. 데이터 모델 (`schemas.py`)
+
+| 모델 | 쓰이는 곳 | 주요 필드 |
+|---|---|---|
+| `UserMaterialInput` | ① 입력 | `name`, `industry`, `size`, `quantity`, `material_type`, `description`, `memo` (전부 선택) |
+| `MaterialAnalysis` | ① 출력 | `user_provided: Feature[]`, `ai_estimated: EstimatedFeature[]`(`confidence`, `evidence`), `unverifiable: UnverifiableItem[]` |
+| `ConfirmedMaterial` | ②→③ | `name`, `features: ConfirmedFeature[]`(`origin`: user·ai_confirmed·ai_edited), `unverifiable: str[]` |
+| `ChildVoice` | ②.5 | `id`, `child`, `says`, `first_action`, `twist`, `grows_into`, `logic: ChildLogic` |
+| `Idea` | ③ | `id`, `type`, `title`, `action_verb`, `space`, `group`, `features_used`, `from_voice`, `child_logic`, `made_thing`, `other_materials`, `scene_description`, `next_play`, `check_before_use`, `inspired_by` |
+| `Score` | ④ | `material_specificity`, `imagination`, `surprise`, `openness`, `type_fit`, `visualizability`, `care_noted` (1~5), `case_copy`, `reason`, `improvement` |
+| `TypePick` | ④ | `type`, `idea | None`, `total`, `reason` |
+| `ImageBrief` | ⑤ | `material_look`(영), `scene`(영), `composition`(영), `caption_ko` |
+| `Verification` | ⑦ | `checks[5]`(material_fidelity, scene_match, safe_depiction, no_identifiable_person, no_text_artifacts), `passed`, `fix_hint` |
+| `CaseCard` | ⓪ 사례 DB | `material`, `context`, `stages[]`, `transferable_patterns`, `safety_notes`, `media[]` |
+
+**주의**: 스키마는 Gemini `response_schema`로 그대로 넘어갑니다. `dict[str, Any]` 같은 자유 형식 필드는 변환이 불안정하니 쓰지 마세요. 필드를 추가하면 관련 프롬프트에 그 필드를 어떻게 채울지도 함께 적어야 합니다.
+
+---
+
+## 8. 결과 로그 (`outputs/<run_id>/result.json`)
+
+| 키 | 내용 | 품질 분석 용도 |
+|---|---|---|
+| `input`, `photos`, `creativity`, `provocation` | 요청 조건 | 실험 조건 비교 |
+| `analysis` | ① AI 초안 | AI 추정 정확도 |
+| `confirmed_material` | ② 자동 확인 결과 | 어떤 특성이 다음 단계로 갔나 |
+| `child_voices` | ②.5 아이 기록 | 발상이 충분히 엉뚱했나 |
+| `ideas` | ③ 후보 12개 | 발산이 충분히 다양했나 |
+| `scores` | ④ 점수 + 모드 가중치로 계산한 `total` | 왜 이 장면이 뽑혔나 |
+| `scenes[].image_prompt` | ⑥ 실제 이미지 프롬프트 | 그림이 이상할 때 프롬프트 문제인지 확인 |
+| `scenes[].verification` | ⑦ 항목별 결과·`fix_hint` | 재시도 원인 |
+
+**품질 문제 역추적 순서**: 그림이 이상하다 → `image_prompt` 확인 → 프롬프트가 맞으면 ⑥(모델) 문제, 틀리면 ⑤ 문제 → 장면 자체가 별로다 → `scores` 확인 → 점수가 잘못됐으면 ④, 후보가 다 별로면 ③·②.5 문제.
+
+---
+
+## 9. 프롬프트 수정 워크플로
+
+프롬프트는 이 서비스에서 **가장 자주 바뀌는 부분**입니다. 코드와 분리되어 있고 매 요청마다 파일에서 읽으므로 서버 재시작 없이 바로 반영됩니다.
+
+### 자리표시자
+
+| 표시 | 채우는 곳 | 값 |
+|---|---|---|
+| `{{PLAY_TYPES}}` | `load_prompt` (모든 프롬프트) | `_shared_play_types.md` 전체 |
+| `{{N_PER_TYPE}}` | `ideate` | `N_PER_TYPE` (4) |
+| `{{MIN_FROM_VOICES}}` | `ideate` | 모드의 `min_from` |
+| `{{N_VOICES}}` | `imagine_children` | 모드의 `voices` |
+| `{{MATERIAL_FIDELITY}}`, `{{SCENE}}`, `{{COMPOSITION}}` | `build_image_prompt` | 브리프 + 사진 유무 분기 문장 |
+
+### 어디를 고치면 무엇이 바뀌나
+
+| 바꾸고 싶은 것 | 파일 |
+|---|---|
+| 놀이 유형 정의, 서비스 전체 원칙 | `_shared_play_types.md` (모든 단계에 반영) |
+| 아이디어의 방향·규모·금지 사항 | `03_ideate.md` |
+| 아이다운 발상의 종류·강도 | `02_child_voices.md`, `schemas.ChildLogic` |
+| 어떤 아이디어가 뽑히는가 | `04_select.md` 루브릭 + `pipeline.total_of` 가중치 |
+| 그림 구도·등장인물·배경 | `05_brief.md` |
+| 그림체, 소재 유지 규칙 | `06_render_template.txt` |
+| 검수 기준 (안전 등) | `07_verify.md` |
+
+### 권장 절차
+1. 브랜치를 만들고 프롬프트 수정
+2. 같은 소재로 비교: `.venv/bin/python run_tests.py` (결과는 `outputs/test_summary.json`에 누적)
+3. 수정 전후 `result.json`의 `scores`, `image_prompt`, 그림을 비교
+4. 커밋 메시지에 **무엇을, 왜** 바꿨는지와 비교 결과 요약 (예: `05_brief: 아이 나이 7~10세 명시 — 유아처럼 그려지던 문제`)
+
+### 프롬프트 작성 규칙 (현재 코드가 전제하는 것)
+- 데이터는 XML 태그 이름으로 지칭 (`confirmed_material`, `child_voices` 등). 태그 이름을 바꾸면 `pipeline.py`의 `block()` 호출도 같이 바꿀 것
+- 이미지 프롬프트(⑤⑥)는 영어, 나머지 출력은 한국어
+- 이미지 프롬프트는 부정형("no X") 대신 긍정형으로 원하는 것을 묘사
+- 안전·물성은 AI가 판정하지 않는다는 원칙 유지 (`unverifiable`, `check_before_use`)
+
+---
+
+## 10. 테스트
+
+| 도구 | 용도 |
+|---|---|
+| `check_baze.py` | 게이트웨이 연결, 모델 목록, 구조화 출력 |
+| `run_tests.py` | `test_materials/*`를 `/generate`로 일괄 실행. 옵션: 폴더 필터, `--no-photo`, `--creativity`, `--provocation`, `--url` |
+| Swagger `/docs` | 개별 요청 수동 테스트 |
+| `static/index.html` | 비개발자용 화면 테스트 |
+
+자동화된 단위 테스트는 아직 없습니다. 모델 호출을 목(mock)으로 바꿔 `pick_best`, `total_of`, `auto_confirm`, `build_image_prompt` 분기를 검증하는 테스트부터 추가하는 것을 권장합니다.
+
+---
+
+## 11. 호출 수·시간·비용 감각 (요청 1건)
+
+| 단계 | 호출 수 | 모델 |
+|---|---|---|
+| ① | 1 | Flash (이미지 입력 시 고해상도 토큰) |
+| ②.5 | 0~1 | Flash |
+| ③ | 1 | Flash |
+| ④ | 1 | Flash |
+| ⑤⑦ | 3 × (1~3) × 2 | Flash |
+| ⑥ | 3 × (1~3) | Nano Banana |
+
+재시도가 없으면 Flash 9~10회 + 이미지 3장. 실측 소요 시간: safe ≈ 4분, balanced 5~7분, wild(사진 없음) ≈ 7분.
+
+---
+
+## 12. Spring Boot 연동
+
+### 원스텝 흐름 (현재 기획)
+```
+[프론트] 소재 등록 → [Spring] POST /generate (multipart, timeout ≥ 10분)
+                   → 응답의 image_url을 내려받아 자체 스토리지에 저장
+                   → scenes 메타데이터 + result.json을 DB에 저장
+```
+
+### 확인 단계가 있는 흐름 (기존 설계, 선택)
+```
+POST /analyze → AI 초안 저장 → 사용자 수정 → ConfirmedMaterial 생성 → POST /scenes
+```
+
+### 저장 권장
+| 데이터 | 이유 |
+|---|---|
+| `result.json` 전체 | 품질 평가·프롬프트 개선의 근거 |
+| `analysis`(AI 초안)과 사용자 수정본을 분리 | AI 추정 수정률 측정 |
+| 실행 당시 프롬프트 버전(Git 커밋 ID) | 어떤 프롬프트로 나온 결과인지 추적 (현재 미구현) |
+
+---
+
+## 13. 배포 시 고려 사항 / 알려진 한계
+
+| 항목 | 현재 | 운영 권장 |
+|---|---|---|
+| 요청 방식 | 동기, 3~7분 | **작업 큐**로 전환: `POST /jobs` → `job_id` 즉시 반환, `GET /jobs/{id}`로 상태·결과 조회 (Celery/RQ, 또는 Cloud Tasks) |
+| 결과 저장 | 로컬 `outputs/` | 오브젝트 스토리지(S3, GCS)에 저장하고 서명 URL 반환 |
+| 인증 | 없음 | Spring Boot만 호출하도록 내부망 + API 키 헤더 |
+| 동시성 | 요청당 스레드 1개 + 렌더링 3개 | uvicorn 워커 수와 BAZE 요율 제한에 맞춰 큐 동시성 제한 |
+| 테스트 화면·`/outputs` | 공개 | 운영에서는 비활성화 |
+| `/analyze` | 사진 1장 이상 필수 | 사진 없는 흐름이 필요하면 `File(default=[])`로 변경 |
+| `/scenes` | `creativity` 미지원 | 폼 필드 추가 후 `generate_scenes`에 전달 |
+| `MIN_TOTAL` | 12 (가중치가 늘어 사실상 항상 통과) | 실측 점수 분포를 보고 재조정 |
+| 재현성 | 매번 다른 결과 | 실험 비교 시 같은 입력으로 여러 번 돌려 분포로 판단 |
+| 데이터 전송 | 사진·텍스트가 BAZE → Google로 전송 | 자원랩과 합의한 활용 범위(AI 학습 목적) 확인. 사례 DB의 아동 사진은 렌더링 참조로 절대 넣지 않음 (`render` 주석 참고) |
+
+---
+
+## 14. 문제 해결
+
+| 증상 | 원인 | 조치 |
+|---|---|---|
+| `KeyError: 'BAZE_API_KEY'` | `.env` 없음 | `cp .env.example .env` 후 키 입력 |
+| 401 | 키 오류 | 키 확인, 다른 BAZE 배포의 키인지 확인 |
+| 403 | 조직 미허용 모델 | `check_baze.py`의 목록에서 모델 선택 |
+| 502 + `504 Gateway Time-out` | 무거운 모델 + thinking high | `IDEA_MODEL` 비우기 (Flash 사용) |
+| `구조화 출력 파싱 실패` | 모델이 스키마 밖 JSON 반환 | 해당 프롬프트의 출력 규칙 점검, 스키마 필드 설명 보강 |
+| `BAZE 이미지 생성 실패 400` | 참조 이미지가 data URL이 아님 / 25MB 초과 | 사진 축소, `to_data_url` 확인 |
+| `address already in use` | 같은 포트에 서버가 이미 있음 | `lsof -ti tcp:8000 \| xargs kill` 또는 다른 포트 |
+| 프롬프트 수정이 안 보임 | 다른 포트의 예전 서버에 요청 중 | 요청 URL의 포트 확인 |

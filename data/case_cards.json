@@ -1,0 +1,54 @@
+[
+  {
+    "case_id": "ZA-001",
+    "source": "teacher_record",
+    "material": {
+      "name": "기저귀 제조공정 원단",
+      "supplied_form": "대형 롤을 재단한 소형 롤 (대형 롤도 한쪽에 비치)",
+      "properties": ["넓은 면", "신축성", "가벼움", "몸을 감쌀 수 있는 폭", "고정하지 않으면 풀림"]
+    },
+    "context": { "age": "6-11세", "setting": "어린이 돌봄 복지기관" },
+    "stages": [
+      { "order": 1, "type": "탐색", "action": "원단을 몸에 감고 풀기를 반복함",
+        "property_used": ["신축성", "넓은 면"], "trigger": null, "combined_with": [],
+        "emergent": "몸의 움직임에 따라 원단 형태가 달라지는 것을 경험함" },
+      { "order": 2, "type": "조합", "action": "기둥, 책상, 세워진 구조물을 원단으로 둘러쌈",
+        "property_used": ["넓은 면"], "trigger": "원단 탐색을 반복하던 중",
+        "combined_with": ["기둥", "책상", "구조물"],
+        "emergent": "시야가 가려진 내부가 생기자 '비밀기지'라는 자신들의 장소가 됨" },
+      { "order": 3, "type": "조합", "action": "비밀기지 안에 여러 물건을 가져다 놓고 역할과 상황을 정해 놀이함",
+        "property_used": [], "trigger": null, "combined_with": ["주변 물건"],
+        "emergent": "공간 만들기가 물건 배치와 이야기 만들기로 이어짐" },
+      { "order": 4, "type": "조합", "action": "재료함에서 끈을 가져와 기둥, 책상, 의자에 원단을 묶음",
+        "property_used": ["고정하지 않으면 풀림"], "trigger": "둘러놓은 원단이 자꾸 풀림",
+        "combined_with": ["끈", "기둥", "책상", "의자"], "emergent": "연결 방식을 스스로 바꿈" },
+      { "order": 5, "type": "변형", "action": "북채에 원단을 감아 깃발 같은 형태를 만들고, 다른 아이들이 따라함",
+        "property_used": ["넓은 면", "가벼움"], "trigger": "한 아이가 시작한 것을 따라함",
+        "combined_with": ["북채"], "emergent": "북채가 원단을 잡고 지지하는 도구가 됨" },
+      { "order": 6, "type": "조합", "action": "북채에 감은 원단을 다른 북채 끝에 계속 연결해 면과 면을 이음",
+        "property_used": ["넓은 면"], "trigger": null, "combined_with": ["북채"],
+        "emergent": "텐트 폴대에 타프를 걸듯 북채를 지지점 삼아 기지 형태를 만듦" },
+      { "order": 7, "type": "조합", "action": "무너진 기지의 처진 원단을 들어 올리고 연결 부위를 다시 잡으며 재구성함",
+        "property_used": [], "trigger": "연결된 기지가 무너짐", "combined_with": ["북채"],
+        "emergent": "완성된 형태보다 연결하고 다시 세우는 과정 자체가 놀이가 됨" },
+      { "order": 8, "type": "조합", "action": "북채가 없는 아이들이 채나 스틱 같은 물건을 가져와 원단을 깃발처럼 연결해 공간을 만듦",
+        "property_used": ["넓은 면"], "trigger": "북채가 부족함", "combined_with": ["막대 모양 물건"],
+        "emergent": "돌봄센터 안에 여러 개의 장소가 생김" }
+    ],
+    "transferable_patterns": [
+      "넓고 유연한 면 소재 + 주변 구조물 → 둘러싸서 가려진 내부 공간 만들기",
+      "가려진 공간 → 물건 배치와 역할놀이로 확장",
+      "고정이 안 되는 문제 → 끈이나 막대 같은 연결 도구를 찾는 계기",
+      "막대를 지지점 삼아 면과 면을 잇기 (폴대 + 타프 구조), 무너지면 다시 세우기"
+    ],
+    "tools": ["가위(재단)", "끈", "북채"],
+    "adult_role": "재료함에 끈 등 재료를 비치함. 자원팀이 놀이를 관찰한 뒤 동일 크기 원단 끝에 목재를 연결하고 면과 면을 잇는 부품을 개발해 모듈형 구조로 설계함",
+    "safety_notes": ["원단을 몸에 감을 때 얼굴과 목을 감싸지 않는지 확인", "재단할 때 가위 사용", "구조물이 무너질 때 아래에 있는 아이 확인"],
+    "team_note": null,
+    "media": [
+      { "file": "ZA-001_p2_roll.jpg", "contains_child": false, "use": "분석 전용" },
+      { "file": "ZA-001_p3_play.jpg", "contains_child": true, "use": "분석 전용" },
+      { "file": "ZA-001_p7_module.jpg", "contains_child": false, "use": "분석 전용" }
+    ]
+  }
+]
