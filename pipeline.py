@@ -22,7 +22,9 @@ from __future__ import annotations
 import base64
 import json
 import os
+import itertools
 import random
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -53,6 +55,12 @@ IDEA_MODEL = os.getenv("IDEA_MODEL") or TEXT_MODEL                     # ③④:
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gemini-nano-banana-2.1")     # Nano Banana 2.1 (BAZE 이름)
 IMAGE_SIZE = os.getenv("IMAGE_SIZE", "1K")          # BAZE Gemini 이미지: 1K / 2K / 4K
 IMAGE_ASPECT = os.getenv("IMAGE_ASPECT", "4:3")
+IMAGE_STYLE = os.getenv("IMAGE_STYLE", "clay")      # prompts/styles/<이름>.txt — clay(기본) | sketch
+
+# 그림체가 clay일 때 놀이 유형별 고정 배경색: 글을 읽지 않아도 세 장면의 유형이 구분된다.
+# 빛·그림자 채널은 어두운 공간이 필요해 예외로 dim room.
+BACKDROPS = {"탐색": "pale lavender backdrop", "변형": "soft peach backdrop", "조합": "soft butter-yellow backdrop"}
+DIM_CHANNELS = {"빛", "그림자"}
 
 N_PER_TYPE = 4            # ③ 유형당 후보 수 → 총 12개
 
@@ -218,7 +226,8 @@ def ideate(material: ConfirmedMaterial, cases: list[CaseCard],
     if voices:
         contents.append(block("child_voices", [v.model_dump() for v in voices]))
     contents.append(f"탐색, 변형, 조합 유형마다 정확히 {N_PER_TYPE}개씩, 총 {N_PER_TYPE * 3}개의 아이디어를 만들어라.")
-    system = load_prompt("03_ideate.md", N_PER_TYPE=N_PER_TYPE, MIN_FROM_VOICES=min_from_voices)
+    system = load_prompt("03_ideate.md", N_PER_TYPE=N_PER_TYPE, N_TOTAL=N_PER_TYPE * 3,
+                         MIN_FROM_VOICES=min_from_voices)
     result: IdeaSet = call_json(system, contents, IdeaSet, thinking="high", model=IDEA_MODEL)
     return result.ideas
 
@@ -243,20 +252,36 @@ def total_of(s: Score, w_surprise: int = CREATIVITY["balanced"]["w_surprise"]) -
             + s.visualizability + s.care_noted - (5 if s.case_copy else 0))
 
 
-def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2) -> list[TypePick]:
+def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
+              top_k: int = 4) -> list[TypePick]:
+    """유형별 1개씩 고르되, 세 장면의 감각 채널이 서로 다르도록 조합 전체의 합계를 최대화한다.
+    feasible=False(특수 장비 필요)나 violates_constraint=True(알려진 제약 위반)는 제외."""
     by_id = {s.idea_id: s for s in scores}
-    picks = []
-    for t in ("탐색", "변형", "조합"):
+    types = ("탐색", "변형", "조합")
+    pools = []
+    for t in types:
         cands = [(i, by_id[i.id]) for i in ideas
-                 if i.type == t and i.id in by_id and by_id[i.id].type_fit > 1]
+                 if i.type == t and i.id in by_id and by_id[i.id].type_fit > 1
+                 and by_id[i.id].feasible and not by_id[i.id].violates_constraint
+                 and total_of(by_id[i.id], w_surprise) >= MIN_TOTAL]
         cands.sort(key=lambda p: (total_of(p[1], w_surprise), p[1].material_specificity), reverse=True)
-        if not cands or total_of(cands[0][1], w_surprise) < MIN_TOTAL:
+        pools.append(cands[:top_k] or [None])
+
+    def combo_key(combo):
+        chosen = [c for c in combo if c]
+        distinct = len({c[0].channel for c in chosen}) == len(chosen)
+        return (distinct, len(chosen), sum(total_of(c[1], w_surprise) for c in chosen))
+
+    best = max(itertools.product(*pools), key=combo_key)  # 최대 4×4×4 = 64가지
+    picks = []
+    for t, c in zip(types, best):
+        if c is None:
             picks.append(TypePick(type=t, idea=None, total=None,
                                   reason="이 소재의 특성으로 기준을 넘는 장면을 찾지 못했습니다."))
-            continue
-        idea, s = cands[0]
-        picks.append(TypePick(type=t, idea=idea, total=total_of(s, w_surprise),
-                              reason=s.reason, improvement=s.improvement))
+        else:
+            idea, s = c
+            picks.append(TypePick(type=t, idea=idea, total=total_of(s, w_surprise),
+                                  reason=s.reason, improvement=s.improvement))
     return picks
 
 
@@ -278,7 +303,20 @@ def write_brief(idea: Idea, material: ConfirmedMaterial, n_refs: int,
 
 
 # ── 6. 렌더링 ──────────────────────────────────────────────
-def build_image_prompt(brief: ImageBrief, n_refs: int) -> str:
+def load_style(style: str, play_type: str, channel: Optional[str]) -> tuple[str, str]:
+    """prompts/styles/<style>.txt → (OPENING, STYLE). '#' 줄은 주석, '---'로 두 부분을 나눈다."""
+    raw = (PROMPTS / "styles" / f"{style}.txt").read_text(encoding="utf-8")
+    raw = "\n".join(l for l in raw.splitlines() if not l.startswith("#"))
+    opening, body = (part.strip() for part in raw.split("---", 1))
+    dim = channel in DIM_CHANNELS
+    backdrop = "in a dim room" if dim else BACKDROPS.get(play_type, "soft neutral backdrop")
+    opening = (opening.replace("{{BACKDROP}}", backdrop)
+               .replace("{{BACKDROP_SKETCH}}", ", in a dimmed corner lit by a single light source" if dim else ""))
+    return opening, body
+
+
+def build_image_prompt(brief: ImageBrief, n_refs: int, style: str = IMAGE_STYLE,
+                       play_type: str = "", channel: Optional[str] = None) -> str:
     # BAZE 이미지 API는 input_images 순서대로 "첫 번째 이미지", "두 번째 이미지"로 지칭하도록 안내함
     look = brief.material_look.strip().rstrip(".")
     if n_refs:
@@ -292,8 +330,9 @@ def build_image_prompt(brief: ImageBrief, n_refs: int) -> str:
         fidelity = (f"The main material in this scene looks like this: {look}. "
                     "Draw it with exactly this appearance everywhere it appears, "
                     "at a believable real-world scale next to the children.")
-    return load_prompt("06_render_template.txt", MATERIAL_FIDELITY=fidelity,
-                       SCENE=brief.scene, COMPOSITION=brief.composition)
+    opening, style_text = load_style(style, play_type, channel)
+    return load_prompt("06_render_template.txt", OPENING=opening, MATERIAL_FIDELITY=fidelity,
+                       SCENE=brief.scene, COMPOSITION=brief.composition, STYLE=style_text)
 
 
 def to_data_url(data: bytes, mime: str = "image/jpeg") -> str:
@@ -331,14 +370,21 @@ def render(prompt: str, material_photos: list[bytes]) -> tuple[bytes, str]:
 
 # ── 7. 검수 ────────────────────────────────────────────────
 def verify(original: Optional[bytes], generated: bytes, brief: ImageBrief,
-           generated_mime: str = "image/png", material: Optional[ConfirmedMaterial] = None) -> Verification:
+           generated_mime: str = "image/png", material: Optional[ConfirmedMaterial] = None,
+           idea: Optional[Idea] = None, style: str = IMAGE_STYLE) -> Verification:
     first = (["(1) 원본 소재 사진:", img_part(original)] if original else
              ["(1) 소재 설명 (사진 없음):", block("material", material.model_dump() if material else "없음")])
     contents = [
         *first,
         "(2) 생성된 이미지:", img_part(generated, generated_mime),
         block("brief", brief.model_dump()),
-        "다섯 항목을 검수하라.",
+        block("scene_info", {
+            "use_shift": idea.use_shift if idea else None,
+            "channel": idea.channel if idea else None,
+            "constraints": material.constraints if material else [],
+            "style": style,
+        }),
+        "일곱 항목을 검수하라.",
     ]
     v: Verification = call_json(load_prompt("07_verify.md"), contents, Verification,
                                 thinking="low", media_high=True)
@@ -356,10 +402,11 @@ class SceneResult:
     prompt: Optional[str] = None
     verification: Optional[Verification] = None
     attempts: int = 0
+    error: Optional[str] = None  # 모든 시도가 예외로 끝났을 때 마지막 오류 (다른 장면은 정상 반환)
 
 
 def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
-               voices: list[ChildVoice] = ()) -> SceneResult:
+               voices: list[ChildVoice] = (), style: str = IMAGE_STYLE) -> SceneResult:
     res = SceneResult(pick=pick)
     if pick.idea is None:
         return res
@@ -368,11 +415,25 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
     fix_hint = None
     for attempt in range(1 + MAX_RENDER_RETRY):
         res.attempts = attempt + 1
-        res.brief = write_brief(pick.idea, material, len(refs), fix_hint, voice)
-        res.prompt = build_image_prompt(res.brief, len(refs))
-        res.image, res.image_mime = render(res.prompt, refs)
-        res.verification = verify(refs[0] if refs else None, res.image, res.brief,
-                                  res.image_mime, material)
+        try:
+            brief = write_brief(pick.idea, material, len(refs), fix_hint, voice)
+            prompt = build_image_prompt(brief, len(refs), style, pick.type, pick.idea.channel)
+            image, mime = render(prompt, refs)
+        except Exception as e:
+            # 이미지 모델이 빈 응답·차단을 돌려주는 경우가 있다 (예: "No response parts returned").
+            # 이 장면만 표현을 바꿔 다시 시도하고, 끝내 실패해도 다른 장면은 정상 반환한다.
+            res.error = f"{type(e).__name__}: {e}"[:300]
+            fix_hint = ("Describe the same activity again in simple, calm, everyday words, "
+                        "with the children's hands at table or floor height.")
+            continue
+        res.brief, res.prompt, res.image, res.image_mime = brief, prompt, image, mime
+        res.error = None
+        try:
+            res.verification = verify(refs[0] if refs else None, image, brief,
+                                      mime, material, pick.idea, style)
+        except Exception as e:  # 검수 호출 실패: 이미지는 살리고 미검수로 둔다
+            res.error = f"검수 실패 — {type(e).__name__}: {e}"[:300]
+            break
         if res.verification.passed:
             break
         fix_hint = res.verification.fix_hint
@@ -380,7 +441,8 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
 
 
 def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
-                    creativity: str = "balanced", provocation: Optional[str] = None) -> dict:
+                    creativity: str = "balanced", provocation: Optional[str] = None,
+                    style: str = IMAGE_STYLE) -> dict:
     mode = CREATIVITY[creativity]
     cases = select_cases(material, load_cases())
     voices = imagine_children(material, mode["voices"], provocation) if mode["voices"] else []
@@ -388,7 +450,7 @@ def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
     scores = score(ideas, material, cases)
     picks = pick_best(ideas, scores, mode["w_surprise"])
     with ThreadPoolExecutor(max_workers=3) as ex:  # 유형 3개 병렬 렌더링
-        scenes = list(ex.map(lambda p: make_scene(p, material, photos, voices), picks))
+        scenes = list(ex.map(lambda p: make_scene(p, material, photos, voices, style), picks))
     return {"voices": voices, "ideas": ideas, "scores": scores, "scenes": scenes}
 
 
@@ -399,14 +461,17 @@ def auto_confirm(analysis: MaterialAnalysis, user_input: UserMaterialInput) -> C
                 for f in analysis.user_provided]
     features += [ConfirmedFeature(label=f.label, detail=f.detail, origin="ai_confirmed")
                  for f in analysis.ai_estimated if f.confidence != "low"]
+    constraints = [c.strip() for c in re.split(r"[,\n;/]", user_input.constraints or "") if c.strip()]
     return ConfirmedMaterial(name=user_input.name, features=features,
-                             unverifiable=[u.item for u in analysis.unverifiable])
+                             unverifiable=[u.item for u in analysis.unverifiable],
+                             constraints=constraints, interest=user_input.interest)
 
 
 def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
-                        creativity: str = "balanced", provocation: Optional[str] = None) -> dict:
+                        creativity: str = "balanced", provocation: Optional[str] = None,
+                        style: str = IMAGE_STYLE) -> dict:
     """소재 사진(선택) + 입력 → 텍스트 모델(분석·아이 시점·발산·채점·브리프) → 이미지 모델(장면 3장)."""
     analysis = analyze_material(photos, user_input)
     material = auto_confirm(analysis, user_input)
-    result = generate_scenes(material, photos, creativity, provocation)
+    result = generate_scenes(material, photos, creativity, provocation, style)
     return {"analysis": analysis, "material": material, **result}

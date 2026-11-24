@@ -5,6 +5,7 @@ python run_tests.py 01                      # 이름에 01이 들어간 소재�
 python run_tests.py --no-photo              # 사진 없이 material.json 텍스트만
 python run_tests.py --creativity wild       # safe | balanced | wild
 python run_tests.py --provocation "이게 살아 있다면?"
+python run_tests.py --style sketch
 python run_tests.py --url http://127.0.0.1:8001
 
 소재 하나에 3~7분. 결과 이미지는 outputs/<실행시각>/ 에, 요약은 outputs/test_summary.json 에 쌓인다.
@@ -25,6 +26,7 @@ ap.add_argument("--url", default="http://127.0.0.1:8000")
 ap.add_argument("--no-photo", action="store_true", help="사진 없이 텍스트만으로 생성")
 ap.add_argument("--creativity", default="balanced", choices=["safe", "balanced", "wild"])
 ap.add_argument("--provocation")
+ap.add_argument("--style", choices=["clay", "sketch"], help="그림체 (생략하면 서버 기본값)")
 args = ap.parse_args()
 
 dirs = sorted(d for d in MATERIALS.iterdir() if (d / "material.json").exists())
@@ -40,6 +42,8 @@ for d in dirs:
     form["creativity"] = args.creativity
     if args.provocation:
         form["provocation"] = args.provocation
+    if args.style:
+        form["style"] = args.style
     photos = [] if args.no_photo else sorted(d.glob("photo*.jpg"))
     files = [("photos", (p.name, p.read_bytes(), "image/jpeg")) for p in photos]
 
@@ -53,13 +57,13 @@ for d in dirs:
     print(f"  ✓ {round(time.time() - t0)}초 · 로그 {res['log_url']}")
     for s in res["scenes"]:
         says = f" — “{s['child_says']}”" if s.get("child_says") else ""
-        print(f"  [{s['type']}] {s['title']} ({s.get('made_thing') or '-'}){says}")
+        print(f"  [{s['type']}·{s.get('channel')}] {s['title']} — {s.get('use_shift')}{says}")
         print(f"       {s['caption']}")
         print(f"       {s['image_url']}  검수 {'통과' if s['verified'] else '미통과'} · {s['attempts']}회")
     summary.append({"material": d.name, "name": info["name"], "photos": len(photos),
                     "creativity": args.creativity, "provocation": args.provocation,
                     "run_id": res["run_id"], "seconds": res["seconds"],
-                    "scenes": [{k: s.get(k) for k in ("type", "title", "made_thing", "child_logic",
+                    "scenes": [{k: s.get(k) for k in ("type", "title", "channel", "use_shift", "made_thing", "child_logic",
                                                        "child_says", "verified", "image_url")}
                                for s in res["scenes"]]})
     summary_path.parent.mkdir(exist_ok=True)

@@ -56,7 +56,10 @@ async def generate(
     size: Optional[str] = Form(None, description="크기 (예: 폭 1.5m)"),
     material_type: Optional[str] = Form(None, description="재질 (예: 부직포)"),
     industry: Optional[str] = Form(None, description="업종"),
+    constraints: Optional[str] = Form(None, description="알려진 제약. 쉼표로 여러 개 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음). 어기는 활동은 제외"),
+    interest: Optional[str] = Form(None, description="알아보고 싶은 활용 (예: 단체 프로그램). 조합 장면의 인원·규모에 반영"),
     memo: Optional[str] = Form(None, description="메모"),
+    style: Literal["clay", "sketch"] = Form(pipeline.IMAGE_STYLE, description="그림체. clay: 클레이 미니어처(유형별 배경색 고정) / sketch: 교사 기록 드로잉"),
     creativity: Literal["safe", "balanced", "wild"] = Form(
         "balanced", description="safe: 검증된 패턴 위주(빠름) / balanced: 아이 시점 4명 / wild: 아이 시점 6명 + 놀라움 점수 가중"),
     provocation: Optional[str] = Form(
@@ -72,12 +75,13 @@ async def generate(
     응답의 `image_url`을 브라우저에서 열면 바로 볼 수 있다."""
     data = await read_photos([p for p in photos if p.filename])  # Swagger에서 빈 파일 칸이 넘어오는 경우 제외
     user = UserMaterialInput(name=name, description=description, quantity=quantity, size=size,
-                             material_type=material_type, industry=industry, memo=memo)
+                             material_type=material_type, industry=industry, memo=memo,
+                             constraints=constraints, interest=interest)
     if not data and not (name or description):
         raise HTTPException(400, "사진이 없으면 name이나 description 중 하나는 입력해야 합니다.")
     t0 = time.time()
     try:
-        result = await run_in_threadpool(pipeline.generate_from_input, data, user, creativity, provocation)
+        result = await run_in_threadpool(pipeline.generate_from_input, data, user, creativity, provocation, style)
     except Exception as e:  # 게이트웨이 타임아웃 등을 그대로 보여 줌
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
@@ -102,13 +106,17 @@ async def generate(
         scenes.append({
             "type": s.pick.type,
             "title": idea.title if idea else None,
+            "use_shift": idea.use_shift if idea else None,
+            "channel": idea.channel if idea else None,
             "made_thing": idea.made_thing if idea else None,
             "child_logic": idea.child_logic if idea else None,
             "child_says": voices[idea.from_voice].says if idea and idea.from_voice in voices else None,
-            "caption": s.brief.caption_ko if s.brief else s.pick.reason,
+            "caption": (s.brief.caption_ko if s.brief else
+                        "이미지를 만들지 못했습니다. 다시 시도해 주세요." if s.error else s.pick.reason),
             "image_url": url,
             "verified": s.verification.passed if s.verification else None,
             "attempts": s.attempts,
+            "error": s.error,
             "next_play": idea.next_play if idea else None,
             "check_before_use": idea.check_before_use if idea else [],
         })
@@ -120,6 +128,7 @@ async def generate(
         "photos": len(data),
         "creativity": creativity,
         "provocation": provocation,
+        "style": style,
         "child_voices": [v.model_dump() for v in result["voices"]],
         "analysis": result["analysis"].model_dump(),
         "confirmed_material": result["material"].model_dump(),
@@ -132,6 +141,7 @@ async def generate(
     (out / "result.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
 
     return {"run_id": run_id, "seconds": log["seconds"], "photos": len(data), "creativity": creativity,
+            "style": style,
             "scenes": scenes,
             "log_url": f"{base_url}/outputs/{run_id}/result.json"}
 

@@ -1,0 +1,5 @@
+# 클레이 미니어처: Figma 화면(열린 설명서 v2)과 같은 톤. 실제 아동 사진으로 오해되지 않게 실사에서 떼어 놓는다.
+# 첫 줄(OPENING)과 나머지(STYLE)를 '---' 로 나눈다. {{BACKDROP}}은 코드가 유형·채널에 따라 채운다.
+Soft claymation 3D miniature scene, {{BACKDROP}}.
+---
+Children are small stylized clay child figurines with simple round faces, all made the same way. Matte plasticine textures, soft diffused light, gentle shadows, pastel palette, clean minimal composition with plenty of empty space around the activity. The main material keeps its real colors, shapes and proportions in matte clay so it is clearly recognizable as the same material. No text, no letters, no logos.
