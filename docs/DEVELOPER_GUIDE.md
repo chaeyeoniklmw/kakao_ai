@@ -54,8 +54,9 @@ jawon-ai/
 │   ├── 03_ideate.md          #   ③ 아이디어 발산
 │   ├── 04_select.md          #   ④ 채점 루브릭
 │   ├── 05_brief.md           #   ⑤ 이미지 프롬프트 가변부 (영문)
-│   ├── 06_render_template.txt#   ⑥ 이미지 프롬프트 고정 템플릿
-│   └── 07_verify.md          #   ⑦ 생성 이미지 검수
+│   ├── 06_render_template.txt#   ⑥ 이미지 프롬프트 고정 템플릿 ({{OPENING}} {{STYLE}}은 styles/에서)
+│   ├── 07_verify.md          #   ⑦ 생성 이미지 검수
+│   └── styles/               #   그림체 프리셋: clay.txt(기본), sketch.txt
 ├── data/case_cards.json      # 사례 DB 시드 (ZA-001 기저귀 원단 사례)
 ├── static/index.html         # 테스트용 웹 화면 (GET /)
 ├── test_materials/           # 테스트 소재 세트 (photo.jpg + material.json)
@@ -98,6 +99,7 @@ cp .env.example .env
 | `IMAGE_MODEL` | `gemini-nano-banana-2.1` | ⑥ 렌더링. 비교용 `gemini-3.1-flash-image-preview`, 빠른 초안 `gemini-3.1-flash-lite-image` |
 | `IMAGE_SIZE` | `1K` | `1K` / `2K` / `4K` |
 | `IMAGE_ASPECT` | `4:3` | 이미지 비율 |
+| `IMAGE_STYLE` | `clay` | 기본 그림체 (`prompts/styles/<이름>.txt`). 요청의 `style`이 우선 |
 
 `.env`는 `python-dotenv`가 자동으로 읽습니다. 값에 쉘 명령 같은 잘못된 줄이 있으면 `could not parse statement` 경고가 납니다.
 
@@ -137,6 +139,9 @@ cp .env.example .env
 | `name` | string | 조건부 | 사진이 없으면 `name`·`description` 중 하나 필수 |
 | `description` | string | 조건부 | 생김새(색·모양·질감·두께). 사진이 없을 때 이미지의 유일한 근거 |
 | `quantity`, `size`, `material_type`, `industry`, `memo` | string | 선택 | |
+| `constraints` | string | 선택 | 알려진 제약, 쉼표·줄바꿈·`;`·`/`로 구분. 어기는 후보는 선택에서 제외, 검수 항목 `constraint_respected` |
+| `interest` | string | 선택 | 알아보고 싶은 활용. ③에서 조합 장면의 인원·규모에 반영 |
+| `style` | `clay`·`sketch` | 선택 (기본 `IMAGE_STYLE`) | 그림체 프리셋 |
 | `creativity` | `safe`·`balanced`·`wild` | 선택 (기본 `balanced`) | [6장](#6-창의성-설계) |
 | `provocation` | string | 선택 | 교사의 질문. ②.5 단계에 전달 |
 
@@ -161,6 +166,8 @@ curl -s -m 900 \
     {
       "type": "변형",
       "title": "쩍 벌어지는 아기 악어 입 인형",
+      "use_shift": "의류 부자재 → 무는 이빨을 가진 인형",
+      "channel": "숨김·드러냄",
       "made_thing": "아기 악어",
       "child_logic": "의인화",
       "child_says": "선생님, 이 지퍼 물어요! 금니가 뾰족뾰족 난 아기 악어예요!",
@@ -180,6 +187,8 @@ curl -s -m 900 \
 |---|---|
 | `scenes` | 항상 3개 (탐색·변형·조합 순) |
 | `scenes[].image_url` | `null`이면 그 유형은 `MIN_TOTAL` 미달로 장면 없음. 이때 `caption`에 사유 |
+| `scenes[].use_shift` | "원래 쓰임 → 새 쓰임" 한 줄 (화면 노출용) |
+| `scenes[].channel` | 감각 채널. 세 장면은 항상 서로 다름 |
 | `scenes[].child_says` | 아이 시점(②.5)에서 출발한 장면만 값이 있음 |
 | `scenes[].verified` | ⑦ 검수 5개 항목 전부 통과 여부 (코드가 재계산) |
 | `scenes[].attempts` | 렌더링 시도 횟수 (1~3) |
@@ -224,14 +233,14 @@ curl -s -m 900 \
 | 단계 | 함수 | 프롬프트 | 모델 / thinking | 입력 (`contents`) | 출력 스키마 |
 |---|---|---|---|---|---|
 | ① 분석 | `analyze_material` | `01_analyze.md` | TEXT / low, 사진 있으면 `media_resolution=HIGH` | `<user_input>`, 사진 없으면 `<photos>없음</photos>`, `[소재 사진 n]`+이미지 | `MaterialAnalysis` |
-| ② 확인 | `auto_confirm` | — | 코드 | `user_provided` 전부 + `ai_estimated` 중 `confidence != "low"` | `ConfirmedMaterial` |
+| ② 확인 | `auto_confirm` | — | 코드 | `user_provided` 전부 + `ai_estimated` 중 `confidence != "low"`, `constraints`(분리), `interest` | `ConfirmedMaterial` |
 | ②.5 아이 시점 | `imagine_children` | `02_child_voices.md` (`{{N_VOICES}}`) | IDEA / high | `<confirmed_material>`, `<provocation>` | `ChildVoiceSet` |
-| ③ 발산 | `ideate` | `03_ideate.md` (`{{N_PER_TYPE}}`, `{{MIN_FROM_VOICES}}`) | IDEA / high | `<confirmed_material>`, `<case_library>`(media 제외), `<child_voices>` | `IdeaSet` (12개) |
+| ③ 발산 | `ideate` | `03_ideate.md` (`{{N_PER_TYPE}}`, `{{N_TOTAL}}`, `{{MIN_FROM_VOICES}}`) | IDEA / high | `<confirmed_material>`, `<case_library>`(media 제외), `<child_voices>` | `IdeaSet` (12개) |
 | ④ 채점 | `score` | `04_select.md` | IDEA / high | `<confirmed_material>`, `<case_library>`(stage 행동만), `<candidates>`(**`from_voice`·`child_logic` 제외 = 블라인드**) | `ScoreSheet` |
-| ④ 선택 | `pick_best` | — | 코드 | 점수 → `total_of` 계산 → 유형별 최고점 | `TypePick[3]` |
+| ④ 선택 | `pick_best` | — | 코드 | 통과 조건 필터 → 유형별 상위 4개 → **채널이 서로 다른 조합 중 합계 최대** | `TypePick[3]` |
 | ⑤ 브리프 | `write_brief` | `05_brief.md` | TEXT / low | `<selected_scene>`, `<confirmed_material>`, `<reference_images>`, `<child_voice>`, 재시도 시 `<previous_attempt_feedback>` | `ImageBrief` (`material_look`, `scene`, `composition`, `caption_ko`) |
-| ⑥ 렌더링 | `build_image_prompt` → `render` | `06_render_template.txt` | IMAGE | 프롬프트 + `input_images`(data URL, 최대 3장) | bytes, mime |
-| ⑦ 검수 | `verify` | `07_verify.md` | TEXT / low, `media_resolution=HIGH` | 원본 사진(없으면 `<material>` 설명) + 생성 이미지 + `<brief>` | `Verification` |
+| ⑥ 렌더링 | `load_style` → `build_image_prompt` → `render` | `06_render_template.txt` + `styles/<style>.txt` | IMAGE | 프롬프트 + `input_images`(data URL, 최대 3장) | bytes, mime |
+| ⑦ 검수 | `verify` | `07_verify.md` | TEXT / low, `media_resolution=HIGH` | 원본 사진(없으면 `<material>` 설명) + 생성 이미지 + `<brief>` + `<scene_info>`(use_shift, channel, constraints, style) | `Verification` (7개 항목) |
 
 ### 공통 호출 규칙 (`call_json`)
 - 지시문은 `system_instruction`, 데이터는 `contents`. 데이터는 `block(tag, payload)`로 XML 태그에 감쌈 → 사용자 입력이 지시로 해석되는 것을 방지.
@@ -245,9 +254,22 @@ curl -s -m 900 \
 total = 소재특이성×3 + 상상력×3 + 놀라움×w_surprise + 개방성×1 + 유형적합×2 + 시각화×1 + 주의사항×1 − (사례베끼기 ? 5 : 0)
 ```
 
-- `type_fit == 1`인 후보는 제외
-- 유형별 최고점이 `MIN_TOTAL`(12) 미만이면 그 유형은 `idea=None` → 응답의 `image_url=null`
-- 동점이면 `material_specificity`가 높은 쪽
+- 제외: `type_fit == 1`, `feasible == False`(특수 장비 필요), `violates_constraint == True`(알려진 제약 위반), 합계 `MIN_TOTAL`(12) 미만
+- 유형별 상위 `top_k`(4)개 후보로 최대 64개 조합을 만들고, ① 세 채널이 모두 다른가 ② 채워진 장면 수 ③ 합계 순으로 최선 조합을 고름 (`combo_key`)
+- 유형에 후보가 없으면 `idea=None` → 응답의 `image_url=null`
+- `imagination`은 이제 "쓰임의 거리"(use_shift 양쪽이 얼마나 먼가)를 뜻함
+
+### 그림체와 배경 (`load_style`)
+`prompts/styles/<style>.txt`의 `---` 위가 `{{OPENING}}`, 아래가 `{{STYLE}}`. `#` 줄은 주석.
+
+| 조건 | clay | sketch |
+|---|---|---|
+| 탐색 | `pale lavender backdrop` | 기본 방 |
+| 변형 | `soft peach backdrop` | 기본 방 |
+| 조합 | `soft butter-yellow backdrop` | 기본 방 |
+| 채널이 빛·그림자 | `in a dim room` | `in a dimmed corner lit by a single light source` |
+
+브리프(⑤)는 배경색과 인물 모습을 쓰지 않고 `a child` / `three children`만 씁니다. 인물 모습은 스타일 파일이 정해서 세 장면이 같은 그림체를 유지합니다. 새 그림체는 `styles/`에 파일을 추가하고 `app.py`의 `style: Literal[…]`, 웹 화면 `<select>`, `run_tests.py`의 `choices`에 이름을 넣으면 됩니다.
 
 ### 렌더링·검수 루프 (`make_scene`)
 
@@ -307,19 +329,36 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 
 ---
 
+### 놀이 장면 프롬프트 가이드(디자인 파트) 반영 내역
+디자인 파트의 「열린 설명서 · 놀이 장면 이미지 프롬프트 가이드」에서 아래를 가져왔습니다.
+
+| 가져온 것 | 반영 위치 |
+|---|---|
+| 감각 채널 표 (물성 → 소리·빛·그림자·찍기·숨김·구조·공동작업) | `_shared_play_types.md` `<channels>`, `Idea.channel` |
+| 세 장면에 서로 다른 채널 배정 | `pick_best` 조합 선택 |
+| "원래 쓰임 → 새 쓰임" 한 줄과 거리 평가 | `Idea.use_shift`, `Score.imagination` 재정의, 검수 `use_shift_readable` |
+| 판단 기준 5개 (소재 교체·쓰임 거리·현장 실현·사례 중복·제약) | `03_ideate.md` `<filters>`, `Score.feasible`, `Score.violates_constraint` |
+| 입력 항목 "알려진 제약", "알아보고 싶은 활용" | `UserMaterialInput`, `ConfirmedMaterial` |
+| 유형 역할 재정의 (탐색 = 감각 1~2명 / 변형 = 역할 변환 / 조합 = 재료·공간·여러 명) | `_shared_play_types.md` |
+| 클레이 미니어처 + 유형별 고정 배경색, 빛·그림자는 dim room | `styles/clay.txt`, `BACKDROPS` |
+| 인물 표현 고정 ("small stylized clay child figurines with simple round faces") | `styles/clay.txt` |
+| 필요 없는 소품은 언급하지 않기 (부정형 지시 무시 문제) | `05_brief.md` |
+
+가져오지 않은 것: 단일 활동 설계 단계(우리는 아이 시점·발산·블라인드 채점으로 이미 분리), "집·터널은 뻔하다"는 금지(실제 사례가 원단 비밀기지라서 금지 대신 소재 교체 테스트로 거름).
+
 ## 7. 데이터 모델 (`schemas.py`)
 
 | 모델 | 쓰이는 곳 | 주요 필드 |
 |---|---|---|
-| `UserMaterialInput` | ① 입력 | `name`, `industry`, `size`, `quantity`, `material_type`, `description`, `memo` (전부 선택) |
+| `UserMaterialInput` | ① 입력 | `name`, `industry`, `size`, `quantity`, `material_type`, `description`, `constraints`, `interest`, `memo` (전부 선택) |
 | `MaterialAnalysis` | ① 출력 | `user_provided: Feature[]`, `ai_estimated: EstimatedFeature[]`(`confidence`, `evidence`), `unverifiable: UnverifiableItem[]` |
-| `ConfirmedMaterial` | ②→③ | `name`, `features: ConfirmedFeature[]`(`origin`: user·ai_confirmed·ai_edited), `unverifiable: str[]` |
+| `ConfirmedMaterial` | ②→③ | `name`, `features: ConfirmedFeature[]`(`origin`: user·ai_confirmed·ai_edited), `unverifiable: str[]`, `constraints: str[]`, `interest` |
 | `ChildVoice` | ②.5 | `id`, `child`, `says`, `first_action`, `twist`, `grows_into`, `logic: ChildLogic` |
-| `Idea` | ③ | `id`, `type`, `title`, `action_verb`, `space`, `group`, `features_used`, `from_voice`, `child_logic`, `made_thing`, `other_materials`, `scene_description`, `next_play`, `check_before_use`, `inspired_by` |
-| `Score` | ④ | `material_specificity`, `imagination`, `surprise`, `openness`, `type_fit`, `visualizability`, `care_noted` (1~5), `case_copy`, `reason`, `improvement` |
+| `Idea` | ③ | `id`, `type`, `title`, `action_verb`, `space`, `group`, `features_used`, `channel`, `use_shift`, `from_voice`, `child_logic`, `made_thing`, `other_materials`, `scene_description`, `next_play`, `check_before_use`, `inspired_by` |
+| `Score` | ④ | `material_specificity`, `imagination`(쓰임의 거리), `surprise`, `openness`, `type_fit`, `visualizability`, `care_noted` (1~5), `feasible`, `violates_constraint`, `case_copy`, `reason`, `improvement` |
 | `TypePick` | ④ | `type`, `idea | None`, `total`, `reason` |
 | `ImageBrief` | ⑤ | `material_look`(영), `scene`(영), `composition`(영), `caption_ko` |
-| `Verification` | ⑦ | `checks[5]`(material_fidelity, scene_match, safe_depiction, no_identifiable_person, no_text_artifacts), `passed`, `fix_hint` |
+| `Verification` | ⑦ | `checks[7]`(material_fidelity, scene_match, use_shift_readable, constraint_respected, safe_depiction, no_identifiable_person, no_text_artifacts), `passed`, `fix_hint` |
 | `CaseCard` | ⓪ 사례 DB | `material`, `context`, `stages[]`, `transferable_patterns`, `safety_notes`, `media[]` |
 
 **주의**: 스키마는 Gemini `response_schema`로 그대로 넘어갑니다. `dict[str, Any]` 같은 자유 형식 필드는 변환이 불안정하니 쓰지 마세요. 필드를 추가하면 관련 프롬프트에 그 필드를 어떻게 채울지도 함께 적어야 합니다.
@@ -353,8 +392,10 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 |---|---|---|
 | `{{PLAY_TYPES}}` | `load_prompt` (모든 프롬프트) | `_shared_play_types.md` 전체 |
 | `{{N_PER_TYPE}}` | `ideate` | `N_PER_TYPE` (4) |
+| `{{N_TOTAL}}` | `ideate` | `N_PER_TYPE × 3` |
 | `{{MIN_FROM_VOICES}}` | `ideate` | 모드의 `min_from` |
 | `{{N_VOICES}}` | `imagine_children` | 모드의 `voices` |
+| `{{OPENING}}`, `{{STYLE}}` | `build_image_prompt` | `styles/<style>.txt` (+ `{{BACKDROP}}`) |
 | `{{MATERIAL_FIDELITY}}`, `{{SCENE}}`, `{{COMPOSITION}}` | `build_image_prompt` | 브리프 + 사진 유무 분기 문장 |
 
 ### 어디를 고치면 무엇이 바뀌나
@@ -366,7 +407,9 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 | 아이다운 발상의 종류·강도 | `02_child_voices.md`, `schemas.ChildLogic` |
 | 어떤 아이디어가 뽑히는가 | `04_select.md` 루브릭 + `pipeline.total_of` 가중치 |
 | 그림 구도·등장인물·배경 | `05_brief.md` |
-| 그림체, 소재 유지 규칙 | `06_render_template.txt` |
+| 그림체, 배경색 | `styles/*.txt`, `pipeline.BACKDROPS`, `DIM_CHANNELS` |
+| 소재 유지 규칙 | `06_render_template.txt`, `build_image_prompt` |
+| 감각 채널 목록 | `_shared_play_types.md` `<channels>` + `schemas.Channel` (둘을 함께 수정) |
 | 검수 기준 (안전 등) | `07_verify.md` |
 
 ### 권장 절차

@@ -31,6 +31,7 @@
   .scene .body { padding: 12px; font-size: 14px; }
   .scene .type { font-weight: 700; color: var(--accent); }
   .scene .title { font-weight: 600; margin: 4px 0; }
+  .scene .shift { font-weight: 600; color: var(--accent); margin: 2px 0 6px; font-size: 13px; }
   .scene .says { font-style: italic; color: #8a5a2b; margin: 4px 0 6px; }
   .scene .meta { color: var(--muted); font-size: 12px; margin-top: 8px; }
   .empty { aspect-ratio: 4/3; display:flex; align-items:center; justify-content:center; color: var(--muted); padding: 16px; text-align:center; background:#f4f1ea; }
@@ -55,6 +56,10 @@
     </div>
     <label>생김새 설명 (사진이 없을 때 중요)</label>
     <textarea id="description" rows="2" placeholder="예: 흰색 얇은 부직포, 손으로 당기면 살짝 늘어남, 폭 40cm 롤로 감겨 있음"></textarea>
+    <div class="grid2">
+      <div><label>알려진 제약 (선택, 쉼표로 구분)</label><input type="text" id="constraints" placeholder="예: 자르면 가루가 날림"></div>
+      <div><label>알아보고 싶은 활용 (선택)</label><input type="text" id="interest" placeholder="예: 단체 프로그램"></div>
+    </div>
     <label>메모</label>
     <textarea id="memo" rows="2" placeholder="예: 생산 후 남은 재고"></textarea>
     <div class="grid2">
@@ -63,6 +68,11 @@
           <option value="safe">안정 — 검증된 놀이 패턴 위주 (빠름)</option>
           <option value="balanced" selected>균형 — 아이 4명의 시점 반영</option>
           <option value="wild">과감 — 아이 6명의 시점, 엉뚱함 우선</option>
+        </select></div>
+      <div><label>그림체</label>
+        <select id="style">
+          <option value="clay" selected>클레이 미니어처 (화면 디자인 톤)</option>
+          <option value="sketch">교사 기록 드로잉</option>
         </select></div>
       <div><label>교사의 질문 (선택)</label><input type="text" id="provocation" placeholder="예: 이 원단이 살아 있다면?"></div>
     </div>
@@ -128,7 +138,7 @@ $("generateBtn").onclick = async () => {
   const stop = timer($("s1"), "소재를 읽고 놀이 장면을 그리는 중… 3~5분 걸립니다");
   try {
     const fd = await photoForm();
-    for (const k of ["name", "description", "quantity", "size", "material_type", "memo", "creativity", "provocation"]) {
+    for (const k of ["name", "description", "quantity", "size", "material_type", "constraints", "interest", "memo", "style", "creativity", "provocation"]) {
       const v = $(k).value.trim(); if (v) fd.append(k, v);
     }
     const res = await post("/generate", fd);
@@ -149,9 +159,10 @@ function renderScenes(scenes) {
     el.innerHTML = `${img}<div class="body">
       <div class="type">${esc(s.type)}</div>
       ${s.title ? `<div class="title">${esc(s.title)}</div>` : ""}
+      ${s.use_shift ? `<div class="shift">${esc(s.use_shift)}</div>` : ""}
       ${s.child_says ? `<div class="says">“${esc(s.child_says)}”</div>` : ""}
       ${s.image_url && s.caption ? `<div>${esc(s.caption)}</div>` : ""}
-      ${s.child_logic ? `<div class="meta">아이의 논리: ${esc(s.child_logic)}</div>` : ""}
+      ${s.channel ? `<div class="meta">감각 채널: ${esc(s.channel)}${s.child_logic ? " · 아이의 논리: " + esc(s.child_logic) : ""}</div>` : ""}
       ${s.next_play ? `<div class="meta">다음 놀이: ${esc(s.next_play)}</div>` : ""}
       ${s.check_before_use?.length ? `<div class="meta">사용 전 확인: ${esc(s.check_before_use.join(", "))}</div>` : ""}
       ${s.image_url ? `<div class="meta">검수 ${s.verified ? "통과" : "미통과"} · 시도 ${s.attempts}회</div>` : ""}

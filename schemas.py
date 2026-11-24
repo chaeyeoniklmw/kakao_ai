@@ -10,6 +10,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 PlayType = Literal["탐색", "변형", "조합"]
+# 감각 채널: 세 장면이 서로 다른 채널을 쓰도록 선택 단계에서 강제한다 (pipeline.pick_best)
+Channel = Literal["소리", "빛", "그림자", "흔적·찍기", "숨김·드러냄", "몸·움직임",
+                  "공간 만들기", "이어 만드는 구조", "대형 공동작업"]
 Confidence = Literal["high", "medium", "low"]
 
 
@@ -64,6 +67,8 @@ class UserMaterialInput(BaseModel):
     quantity: Optional[str] = None
     material_type: Optional[str] = None
     description: Optional[str] = Field(None, description="생김새 설명: 색, 모양, 질감, 두께 (사진이 없을 때 이미지의 근거)")
+    constraints: Optional[str] = Field(None, description="알려진 제약 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음)")
+    interest: Optional[str] = Field(None, description="알아보고 싶은 활용 (예: 단체 프로그램, 유아반 감각 놀이)")
     memo: Optional[str] = None
 
 
@@ -101,6 +106,8 @@ class ConfirmedMaterial(BaseModel):
     name: Optional[str] = None
     features: list[ConfirmedFeature]
     unverifiable: list[str] = Field(description="실물 확인 전까지 전제로 쓰면 안 되는 항목")
+    constraints: list[str] = Field(default_factory=list, description="기업이 입력한 알려진 제약. 어기는 활동은 만들지 않는다")
+    interest: Optional[str] = Field(None, description="기업이 알아보고 싶은 활용. 인원·규모 결정에 반영")
 
 
 # ── 2.5 아이 시점 발산 (creativity != safe) ───────────────────
@@ -136,6 +143,8 @@ class Idea(BaseModel):
     space: Literal["손 위", "책상 위", "바닥 전체", "주변 구조물"]
     group: Literal["혼자", "둘이", "여럿이"]
     features_used: list[str]
+    channel: Channel = Field(description="이 놀이가 쓰는 감각 채널")
+    use_shift: str = Field(description="'원래 쓰임 → 새 쓰임' 한 줄, 양쪽 각각 15자 이내. 왼쪽은 기업의 말(공정·부자재), 오른쪽은 아이의 말 (예: 원단을 감던 심 → 소리를 전하는 통로)")
     from_voice: Optional[str] = Field(None, description="이 아이디어가 출발한 child_voices의 id. 없으면 null")
     child_logic: Optional[ChildLogic] = Field(None, description="아이디어에 담긴 아이의 논리. 없으면 null")
     made_thing: Optional[str] = Field(None, description="아이들이 만들어 낸 것에 스스로 붙인 이름 (예: 비밀기지, 자전거, 배). 없으면 null")
@@ -155,7 +164,9 @@ class Score(BaseModel):
     """모델이 채점만 한다. 합계와 선택은 pipeline.pick_best()가 코드로 계산."""
     idea_id: str
     material_specificity: int = Field(ge=1, le=5)
-    imagination: int = Field(ge=1, le=5, description="소재가 아이 몸 크기의 장소·탈것·구조물로 바뀌는 상상의 도약")
+    imagination: int = Field(ge=1, le=5, description="쓰임의 거리: use_shift의 원래 쓰임과 새 쓰임이 얼마나 먼가")
+    feasible: bool = Field(description="교사가 특수 장비 없이 흔한 교구·재료로 할 수 있는가")
+    violates_constraint: bool = Field(description="알려진 제약(constraints)을 어기는가")
     surprise: int = Field(ge=1, le=5, description="어른 기획자의 체크리스트에서는 나오기 어려운 아이의 논리가 살아 있는가")
     openness: int = Field(ge=1, le=5)
     type_fit: int = Field(ge=1, le=5)
@@ -188,8 +199,8 @@ class ImageBrief(BaseModel):
 
 # ── 7. 검수 ────────────────────────────────────────────────
 class CheckResult(BaseModel):
-    name: Literal["material_fidelity", "scene_match", "safe_depiction",
-                  "no_identifiable_person", "no_text_artifacts"]
+    name: Literal["material_fidelity", "scene_match", "use_shift_readable", "constraint_respected",
+                  "safe_depiction", "no_identifiable_person", "no_text_artifacts"]
     passed: bool
     issue: Optional[str] = None
 
