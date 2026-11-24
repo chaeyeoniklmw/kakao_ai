@@ -1,0 +1,7 @@
+.env
+.venv/
+__pycache__/
+check_image.*
+outputs/
+.venv-1/
+.DS_Store
