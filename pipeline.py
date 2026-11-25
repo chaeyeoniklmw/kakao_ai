@@ -20,7 +20,11 @@
 from __future__ import annotations
 
 import base64
+import contextvars
+import functools
 import json
+import threading
+import time
 import os
 import itertools
 import random
@@ -55,7 +59,14 @@ IDEA_MODEL = os.getenv("IDEA_MODEL") or TEXT_MODEL                     # ③④:
 IMAGE_MODEL = os.getenv("IMAGE_MODEL", "gemini-nano-banana-2.1")     # Nano Banana 2.1 (BAZE 이름)
 IMAGE_SIZE = os.getenv("IMAGE_SIZE", "1K")          # BAZE Gemini 이미지: 1K / 2K / 4K
 IMAGE_ASPECT = os.getenv("IMAGE_ASPECT", "4:3")
-IMAGE_STYLE = os.getenv("IMAGE_STYLE", "clay")      # prompts/styles/<이름>.txt — clay(기본) | sketch
+IMAGE_STYLE = os.getenv("IMAGE_STYLE", "clay_real")  # prompts/styles/<이름>.txt — clay_real(기본) | clay | sketch
+
+# 단계별 thinking 수준 (low | medium | high). 소요 시간의 대부분이 ③④에서 나와 조절할 수 있게 둔다.
+THINKING = {
+    "voices": os.getenv("THINKING_VOICES", "high"),   # ②.5 아이 시점
+    "ideate": os.getenv("THINKING_IDEATE", "high"),   # ③ 발산
+    "score":  os.getenv("THINKING_SCORE", "high"),    # ④ 채점
+}      # prompts/styles/<이름>.txt — clay(기본) | sketch
 
 # 그림체가 clay일 때 놀이 유형별 고정 배경색: 글을 읽지 않아도 세 장면의 유형이 구분된다.
 # 빛·그림자 채널은 어두운 공간이 필요해 예외로 dim room.
@@ -96,6 +107,37 @@ http = httpx.Client(
     },
     timeout=120.0,
 )
+
+
+# ── 단계별 소요 시간 기록 ─────────────────────────────────────
+# 요청마다 리스트 하나를 contextvar에 두고, @timed 함수가 끝날 때마다 한 줄씩 쌓는다.
+# 장면 3개는 병렬이라 SCENE에 유형 이름을 넣어 구분한다. result.json의 "timings"로 저장된다.
+TIMINGS: contextvars.ContextVar = contextvars.ContextVar("timings", default=None)
+SCENE: contextvars.ContextVar = contextvars.ContextVar("scene", default="")
+_T0: contextvars.ContextVar = contextvars.ContextVar("t0", default=0.0)
+_LOCK = threading.Lock()
+
+
+def timed(step: str):
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            start = time.time()
+            ok = True
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                ok = False
+                raise
+            finally:
+                log = TIMINGS.get()
+                if log is not None:
+                    with _LOCK:
+                        log.append({"step": step, "scene": SCENE.get(), "ok": ok,
+                                    "start": round(start - _T0.get(), 1),
+                                    "seconds": round(time.time() - start, 1)})
+        return wrapper
+    return deco
 
 
 # ── 공통 헬퍼 ───────────────────────────────────────────────
@@ -186,6 +228,7 @@ def select_cases(material: ConfirmedMaterial, cases: list[CaseCard], k: int = 5)
 
 
 # ── 1. 소재 분석 ────────────────────────────────────────────
+@timed("① 분석")
 def analyze_material(photos: list[bytes], user_input: UserMaterialInput) -> MaterialAnalysis:
     if len(photos) > 5:
         raise ValueError("소재 사진은 최대 5장")
@@ -203,6 +246,7 @@ def analyze_material(photos: list[bytes], user_input: UserMaterialInput) -> Mate
 
 
 # ── 2.5 아이 시점 발산 ──────────────────────────────────────
+@timed("②.5 아이 시점")
 def imagine_children(material: ConfirmedMaterial, n: int,
                      provocation: Optional[str] = None) -> list[ChildVoice]:
     """서로 다른 기질의 아이 n명이 소재를 처음 만나는 장면을 관찰 기록처럼 상상한다.
@@ -212,11 +256,12 @@ def imagine_children(material: ConfirmedMaterial, n: int,
         contents.append(block("provocation", provocation))
     contents.append(f"서로 다른 아이 {n}명의 첫 만남을 기록하라.")
     system = load_prompt("02_child_voices.md", N_VOICES=n)
-    result: ChildVoiceSet = call_json(system, contents, ChildVoiceSet, thinking="high", model=IDEA_MODEL)
+    result: ChildVoiceSet = call_json(system, contents, ChildVoiceSet, thinking=THINKING["voices"], model=IDEA_MODEL)
     return result.voices
 
 
 # ── 3. 아이디어 발산 ────────────────────────────────────────
+@timed("③ 발산")
 def ideate(material: ConfirmedMaterial, cases: list[CaseCard],
            voices: list[ChildVoice] = (), min_from_voices: int = 0) -> list[Idea]:
     contents = [
@@ -228,11 +273,12 @@ def ideate(material: ConfirmedMaterial, cases: list[CaseCard],
     contents.append(f"탐색, 변형, 조합 유형마다 정확히 {N_PER_TYPE}개씩, 총 {N_PER_TYPE * 3}개의 아이디어를 만들어라.")
     system = load_prompt("03_ideate.md", N_PER_TYPE=N_PER_TYPE, N_TOTAL=N_PER_TYPE * 3,
                          MIN_FROM_VOICES=min_from_voices)
-    result: IdeaSet = call_json(system, contents, IdeaSet, thinking="high", model=IDEA_MODEL)
+    result: IdeaSet = call_json(system, contents, IdeaSet, thinking=THINKING["ideate"], model=IDEA_MODEL)
     return result.ideas
 
 
 # ── 4. 채점(모델) + 선택(코드) ───────────────────────────────
+@timed("④ 채점")
 def score(ideas: list[Idea], material: ConfirmedMaterial, cases: list[CaseCard]) -> list[Score]:
     contents = [
         block("confirmed_material", material.model_dump()),
@@ -242,7 +288,7 @@ def score(ideas: list[Idea], material: ConfirmedMaterial, cases: list[CaseCard])
         "모든 후보를 루브릭으로 채점하라.",
     ]
     sheet: ScoreSheet = call_json(load_prompt("04_select.md"), contents, ScoreSheet,
-                                  thinking="high", model=IDEA_MODEL)
+                                  thinking=THINKING["score"], model=IDEA_MODEL)
     return sheet.scores
 
 
@@ -286,8 +332,10 @@ def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
 
 
 # ── 5. 브리프 ──────────────────────────────────────────────
+@timed("⑤ 브리프")
 def write_brief(idea: Idea, material: ConfirmedMaterial, n_refs: int,
-                fix_hint: Optional[str] = None, voice: Optional[ChildVoice] = None) -> ImageBrief:
+                fix_hint: Optional[str] = None, voice: Optional[ChildVoice] = None,
+                style: str = IMAGE_STYLE) -> ImageBrief:
     contents = [
         block("selected_scene", idea.model_dump(exclude={"inspired_by", "next_play"})),
         block("confirmed_material", material.model_dump()),
@@ -296,6 +344,9 @@ def write_brief(idea: Idea, material: ConfirmedMaterial, n_refs: int,
     ]
     if voice:
         contents.append(block("child_voice", voice.model_dump()))
+    parts = style_parts(style)
+    if len(parts) > 2 and parts[2]:  # 그림체별 구도 지시 (예: clay_real은 사람을 크게)
+        contents.append(block("framing", parts[2]))
     if fix_hint:
         contents.append(block("previous_attempt_feedback", fix_hint))
     contents.append("이 장면의 scene, composition, caption_ko를 작성하라.")
@@ -303,11 +354,16 @@ def write_brief(idea: Idea, material: ConfirmedMaterial, n_refs: int,
 
 
 # ── 6. 렌더링 ──────────────────────────────────────────────
-def load_style(style: str, play_type: str, channel: Optional[str]) -> tuple[str, str]:
-    """prompts/styles/<style>.txt → (OPENING, STYLE). '#' 줄은 주석, '---'로 두 부분을 나눈다."""
+def style_parts(style: str) -> list[str]:
+    """prompts/styles/<style>.txt → [OPENING, STYLE, (FRAMING)]. '#' 줄은 주석, '---'로 나눈다.
+    FRAMING이 있으면 ⑤ 브리프에 구도 지시로 전달된다."""
     raw = (PROMPTS / "styles" / f"{style}.txt").read_text(encoding="utf-8")
     raw = "\n".join(l for l in raw.splitlines() if not l.startswith("#"))
-    opening, body = (part.strip() for part in raw.split("---", 1))
+    return [part.strip() for part in raw.split("---")]
+
+
+def load_style(style: str, play_type: str, channel: Optional[str]) -> tuple[str, str]:
+    opening, body = style_parts(style)[:2]
     dim = channel in DIM_CHANNELS
     backdrop = "in a dim room" if dim else BACKDROPS.get(play_type, "soft neutral backdrop")
     opening = (opening.replace("{{BACKDROP}}", backdrop)
@@ -340,6 +396,7 @@ def to_data_url(data: bytes, mime: str = "image/jpeg") -> str:
     return f"data:{mime};base64," + base64.b64encode(data).decode()
 
 
+@timed("⑥ 렌더링")
 def render(prompt: str, material_photos: list[bytes]) -> tuple[bytes, str]:
     """참조 이미지는 '기업 소재 사진'만 넣는다. 사례 DB의 아동 사진·모듈 렌더링은 절대 넣지 않는다.
     요청 본문 25MB 제한(base64 포함) → 사진은 프론트/백엔드에서 긴 변 2000px 이하로 줄여서 보낼 것."""
@@ -369,6 +426,7 @@ def render(prompt: str, material_photos: list[bytes]) -> tuple[bytes, str]:
 
 
 # ── 7. 검수 ────────────────────────────────────────────────
+@timed("⑦ 검수")
 def verify(original: Optional[bytes], generated: bytes, brief: ImageBrief,
            generated_mime: str = "image/png", material: Optional[ConfirmedMaterial] = None,
            idea: Optional[Idea] = None, style: str = IMAGE_STYLE) -> Verification:
@@ -416,7 +474,7 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
     for attempt in range(1 + MAX_RENDER_RETRY):
         res.attempts = attempt + 1
         try:
-            brief = write_brief(pick.idea, material, len(refs), fix_hint, voice)
+            brief = write_brief(pick.idea, material, len(refs), fix_hint, voice, style)
             prompt = build_image_prompt(brief, len(refs), style, pick.type, pick.idea.channel)
             image, mime = render(prompt, refs)
         except Exception as e:
@@ -450,7 +508,11 @@ def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
     scores = score(ideas, material, cases)
     picks = pick_best(ideas, scores, mode["w_surprise"])
     with ThreadPoolExecutor(max_workers=3) as ex:  # 유형 3개 병렬 렌더링
-        scenes = list(ex.map(lambda p: make_scene(p, material, photos, voices, style), picks))
+        def run(p):
+            SCENE.set(p.type)
+            return make_scene(p, material, photos, voices, style)
+        ctx = contextvars.copy_context()  # 스레드마다 TIMINGS 리스트를 공유하도록 복사해서 실행
+        scenes = list(ex.map(lambda p: ctx.copy().run(run, p), picks))
     return {"voices": voices, "ideas": ideas, "scores": scores, "scenes": scenes}
 
 
@@ -471,7 +533,10 @@ def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
                         creativity: str = "balanced", provocation: Optional[str] = None,
                         style: str = IMAGE_STYLE) -> dict:
     """소재 사진(선택) + 입력 → 텍스트 모델(분석·아이 시점·발산·채점·브리프) → 이미지 모델(장면 3장)."""
+    timings: list = []
+    TIMINGS.set(timings)
+    _T0.set(time.time())
     analysis = analyze_material(photos, user_input)
     material = auto_confirm(analysis, user_input)
     result = generate_scenes(material, photos, creativity, provocation, style)
-    return {"analysis": analysis, "material": material, **result}
+    return {"analysis": analysis, "material": material, **result, "timings": timings}

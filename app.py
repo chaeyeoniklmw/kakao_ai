@@ -59,7 +59,7 @@ async def generate(
     constraints: Optional[str] = Form(None, description="알려진 제약. 쉼표로 여러 개 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음). 어기는 활동은 제외"),
     interest: Optional[str] = Form(None, description="알아보고 싶은 활용 (예: 단체 프로그램). 조합 장면의 인원·규모에 반영"),
     memo: Optional[str] = Form(None, description="메모"),
-    style: Literal["clay", "sketch"] = Form(pipeline.IMAGE_STYLE, description="그림체. clay: 클레이 미니어처(유형별 배경색 고정) / sketch: 교사 기록 드로잉"),
+    style: Literal["clay", "clay_real", "sketch"] = Form(pipeline.IMAGE_STYLE, description="그림체. clay_real(기본): 클레이 + 현실적인 아이 비율·크기 / clay: 작은 클레이 인형 / sketch: 교사 기록 드로잉. 셋 다 유형별 배경색 고정"),
     creativity: Literal["safe", "balanced", "wild"] = Form(
         "balanced", description="safe: 검증된 패턴 위주(빠름) / balanced: 아이 시점 4명 / wild: 아이 시점 6명 + 놀라움 점수 가중"),
     provocation: Optional[str] = Form(
@@ -129,6 +129,8 @@ async def generate(
         "creativity": creativity,
         "provocation": provocation,
         "style": style,
+        "thinking": pipeline.THINKING,
+        "timings": result.get("timings", []),
         "child_voices": [v.model_dump() for v in result["voices"]],
         "analysis": result["analysis"].model_dump(),
         "confirmed_material": result["material"].model_dump(),

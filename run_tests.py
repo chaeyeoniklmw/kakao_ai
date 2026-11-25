@@ -26,7 +26,7 @@ ap.add_argument("--url", default="http://127.0.0.1:8000")
 ap.add_argument("--no-photo", action="store_true", help="사진 없이 텍스트만으로 생성")
 ap.add_argument("--creativity", default="balanced", choices=["safe", "balanced", "wild"])
 ap.add_argument("--provocation")
-ap.add_argument("--style", choices=["clay", "sketch"], help="그림체 (생략하면 서버 기본값)")
+ap.add_argument("--style", choices=["clay", "clay_real", "sketch"], help="그림체 (생략하면 서버 기본값)")
 args = ap.parse_args()
 
 dirs = sorted(d for d in MATERIALS.iterdir() if (d / "material.json").exists())

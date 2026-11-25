@@ -56,7 +56,7 @@ jawon-ai/
 │   ├── 05_brief.md           #   ⑤ 이미지 프롬프트 가변부 (영문)
 │   ├── 06_render_template.txt#   ⑥ 이미지 프롬프트 고정 템플릿 ({{OPENING}} {{STYLE}}은 styles/에서)
 │   ├── 07_verify.md          #   ⑦ 생성 이미지 검수
-│   └── styles/               #   그림체 프리셋: clay.txt(기본), sketch.txt
+│   └── styles/               #   그림체 프리셋: clay_real.txt(기본), clay.txt, sketch.txt
 ├── data/case_cards.json      # 사례 DB 시드 (ZA-001 기저귀 원단 사례)
 ├── static/index.html         # 테스트용 웹 화면 (GET /)
 ├── test_materials/           # 테스트 소재 세트 (photo.jpg + material.json)
@@ -99,7 +99,7 @@ cp .env.example .env
 | `IMAGE_MODEL` | `gemini-nano-banana-2.1` | ⑥ 렌더링. 비교용 `gemini-3.1-flash-image-preview`, 빠른 초안 `gemini-3.1-flash-lite-image` |
 | `IMAGE_SIZE` | `1K` | `1K` / `2K` / `4K` |
 | `IMAGE_ASPECT` | `4:3` | 이미지 비율 |
-| `IMAGE_STYLE` | `clay` | 기본 그림체 (`prompts/styles/<이름>.txt`). 요청의 `style`이 우선 |
+| `IMAGE_STYLE` | `clay_real` | 기본 그림체 (`prompts/styles/<이름>.txt`). 요청의 `style`이 우선 |
 
 `.env`는 `python-dotenv`가 자동으로 읽습니다. 값에 쉘 명령 같은 잘못된 줄이 있으면 `could not parse statement` 경고가 납니다.
 
@@ -141,7 +141,7 @@ cp .env.example .env
 | `quantity`, `size`, `material_type`, `industry`, `memo` | string | 선택 | |
 | `constraints` | string | 선택 | 알려진 제약, 쉼표·줄바꿈·`;`·`/`로 구분. 어기는 후보는 선택에서 제외, 검수 항목 `constraint_respected` |
 | `interest` | string | 선택 | 알아보고 싶은 활용. ③에서 조합 장면의 인원·규모에 반영 |
-| `style` | `clay`·`sketch` | 선택 (기본 `IMAGE_STYLE`) | 그림체 프리셋 |
+| `style` | `clay_real`·`clay`·`sketch` | 선택 (기본 `IMAGE_STYLE` = `clay_real`) | 그림체 프리셋 |
 | `creativity` | `safe`·`balanced`·`wild` | 선택 (기본 `balanced`) | [6장](#6-창의성-설계) |
 | `provocation` | string | 선택 | 교사의 질문. ②.5 단계에 전달 |
 
@@ -260,9 +260,16 @@ total = 소재특이성×3 + 상상력×3 + 놀라움×w_surprise + 개방성×1
 - `imagination`은 이제 "쓰임의 거리"(use_shift 양쪽이 얼마나 먼가)를 뜻함
 
 ### 그림체와 배경 (`load_style`)
-`prompts/styles/<style>.txt`의 `---` 위가 `{{OPENING}}`, 아래가 `{{STYLE}}`. `#` 줄은 주석.
+`prompts/styles/<style>.txt`를 `---`로 나눠 첫째가 `{{OPENING}}`, 둘째가 `{{STYLE}}`, (선택) 셋째가 **FRAMING**입니다. `#` 줄은 주석.
+FRAMING은 ⑤ 브리프에 `<framing>` 블록으로 전달되어 구도 기본값보다 우선합니다 (`style_parts`, `write_brief`).
 
-| 조건 | clay | sketch |
+| 그림체 | 인물 | FRAMING |
+|---|---|---|
+| `clay_real` (기본) | 7~10세 실제 비율(머리 = 키의 1/6), 실제 크기, 손이 소재를 쥔 자세 | 아이가 화면 높이 1/3 이상, 아이 눈높이 카메라, 조합은 사람을 줄이지 말고 구조물 가장자리를 자름 |
+| `clay` | small stylized clay child figurines with simple round faces | 없음 (브리프 기본 구도) |
+| `sketch` | 7~10세 연필 드로잉 인물 | 없음 |
+
+| 조건 | clay · clay_real | sketch |
 |---|---|---|
 | 탐색 | `pale lavender backdrop` | 기본 방 |
 | 변형 | `soft peach backdrop` | 기본 방 |
@@ -341,7 +348,7 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 | 입력 항목 "알려진 제약", "알아보고 싶은 활용" | `UserMaterialInput`, `ConfirmedMaterial` |
 | 유형 역할 재정의 (탐색 = 감각 1~2명 / 변형 = 역할 변환 / 조합 = 재료·공간·여러 명) | `_shared_play_types.md` |
 | 클레이 미니어처 + 유형별 고정 배경색, 빛·그림자는 dim room | `styles/clay.txt`, `BACKDROPS` |
-| 인물 표현 고정 ("small stylized clay child figurines with simple round faces") | `styles/clay.txt` |
+| 인물 표현 고정 ("small stylized clay child figurines with simple round faces") | `styles/clay.txt` (이후 기본값은 사람을 키운 `styles/clay_real.txt`로 변경) |
 | 필요 없는 소품은 언급하지 않기 (부정형 지시 무시 문제) | `05_brief.md` |
 
 가져오지 않은 것: 단일 활동 설계 단계(우리는 아이 시점·발산·블라인드 채점으로 이미 분리), "집·터널은 뻔하다"는 금지(실제 사례가 원단 비밀기지라서 금지 대신 소재 교체 테스트로 거름).
