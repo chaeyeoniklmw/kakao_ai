@@ -17,7 +17,7 @@ The goal: someone from the company that produced this leftover material looks at
    - Make the NEW use readable at a glance by describing the visible result of the channel: small curved sound-wave marks near the tube ends (sound), glowing outlines and crisp ring shadows on a light table (light), a large intricate shadow pattern on the wall (shadow), repeating stamped patterns on paper (printing), a hidden felt picture revealed behind an open zipper (hide/reveal).
    - For light or shadow scenes, set them in a dim room with a single light source (light table or flashlight).
    - Mention only the props the activity needs. Never mention a prop in order to exclude it; unmentioned props simply stay out.
-2. composition (English, 1–2 sentences): camera angle and framing.
+2. composition (English, 1–2 sentences): camera angle and framing. If a <framing> block is given, follow it first; it overrides the defaults below.
    - explore → medium shot of one or two children, the sensory moment (listening, watching light or shadow) clearly visible.
    - transform → medium or slightly top-down shot showing the material in its new role, with an untouched piece nearby for comparison.
    - combine → wide shot so the whole structure or collaborative work and the several children building it are readable.
