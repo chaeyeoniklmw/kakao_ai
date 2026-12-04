@@ -1,0 +1,127 @@
+name: Deploy AI server to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: kakao-ai-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Build and publish once OIDC is configured. EC2 deployment waits for the BAZE parameter.
+    if: ${{ vars.AWS_ROLE_ARN != '' && vars.EC2_INSTANCE_ID != '' }}
+    runs-on: ubuntu-latest
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
+      ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY || 'kakao-ai-server' }}
+      EC2_INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+      BAZE_SSM_PARAMETER: ${{ vars.BAZE_SSM_PARAMETER }}
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials with OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Verify ECR repository
+        run: aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null
+
+      - name: Resolve image URI
+        id: image
+        run: |
+          ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+          REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+          echo "image=$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to Amazon ECR
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push AI image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: ${{ steps.image.outputs.image }}
+
+      - name: Deploy image through Systems Manager
+        if: ${{ vars.BAZE_SSM_PARAMETER != '' }}
+        env:
+          ECR_IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import shlex
+
+          script = pathlib.Path("deploy/ssm_deploy.sh").read_text()
+          prefix = "\n".join((
+              "export AWS_REGION=" + shlex.quote(os.environ["AWS_REGION"]),
+              "export ECR_IMAGE=" + shlex.quote(os.environ["ECR_IMAGE"]),
+              "export BAZE_SSM_PARAMETER=" + shlex.quote(os.environ["BAZE_SSM_PARAMETER"]),
+          ))
+          command = "bash -lc " + shlex.quote(prefix + "\n" + script)
+          request = {
+              "DocumentName": "AWS-RunShellScript",
+              "InstanceIds": [os.environ["EC2_INSTANCE_ID"]],
+              "Parameters": {"commands": [command]},
+              "TimeoutSeconds": 900,
+              "Comment": "Deploy kakao_ai image from GitHub Actions",
+          }
+          pathlib.Path("ssm-request.json").write_text(json.dumps(request))
+          PY
+
+          COMMAND_ID="$(aws ssm send-command \
+            --cli-input-json file://ssm-request.json \
+            --query 'Command.CommandId' --output text)"
+          echo "SSM command: $COMMAND_ID"
+
+          for _ in $(seq 1 180); do
+            STATUS="$(aws ssm get-command-invocation \
+              --command-id "$COMMAND_ID" \
+              --instance-id "$EC2_INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || true)"
+            if [ "$STATUS" = "Success" ]; then
+              aws ssm get-command-invocation \
+                --command-id "$COMMAND_ID" \
+                --instance-id "$EC2_INSTANCE_ID" \
+                --query StandardOutputContent --output text
+              exit 0
+            fi
+            case "$STATUS" in
+              Failed|TimedOut|Cancelled|Cancelling)
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query StandardErrorContent --output text || true
+                aws ssm get-command-invocation \
+                  --command-id "$COMMAND_ID" \
+                  --instance-id "$EC2_INSTANCE_ID" \
+                  --query StandardOutputContent --output text || true
+                exit 1
+                ;;
+            esac
+            sleep 5
+          done
+          echo "Timed out waiting for the SSM deployment command."
+          exit 1
+
+      - name: Explain the pending BAZE setting
+        if: ${{ vars.BAZE_SSM_PARAMETER == '' }}
+        run: echo "Image built and pushed. Set BAZE_SSM_PARAMETER after storing the SecureString to enable EC2 deployment."
