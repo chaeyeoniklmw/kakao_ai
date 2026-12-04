@@ -27,6 +27,32 @@ from schemas import (CaseCard, ChildVoice, ConfirmedMaterial, Idea, MaterialAnal
 
 app = FastAPI(title="자원도감 AI")
 
+
+def _openapi():
+    """Swagger UI는 OAS 3.1 스키마의 파일 배열(contentMediaType)을 파일 선택기로 그리지 않는다.
+    문서를 3.0 표기(format: binary)로 바꿔 /docs에서 사진을 바로 올릴 수 있게 한다. 요청 처리에는 영향 없음."""
+    if app.openapi_schema:
+        return app.openapi_schema
+    from fastapi.openapi.utils import get_openapi
+    schema = get_openapi(title=app.title, version=app.version, routes=app.routes, openapi_version="3.0.3")
+
+    def walk(node):
+        if isinstance(node, dict):
+            if node.get("contentMediaType") == "application/octet-stream":
+                node.pop("contentMediaType")
+                node["format"] = "binary"
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+    walk(schema)
+    app.openapi_schema = schema
+    return schema
+
+
+app.openapi = _openapi
+
 BASE = Path(__file__).parent
 OUTPUTS = BASE / "outputs"  # /generate 결과(이미지 + 전체 로그)를 실행마다 폴더로 저장
 OUTPUTS.mkdir(exist_ok=True)
