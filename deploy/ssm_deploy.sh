@@ -105,6 +105,8 @@ for file in "${CONFIG_FILES[@]}"; do
   FARGS+=(-f "$file")
 done
 
+ECR_REGISTRY="${ECR_IMAGE%%/*}"
+aws ecr get-login-password --region "$AWS_REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
 docker compose -p "$PROJECT" "${FARGS[@]}" -f "$DIR/compose.ai.yml" pull ai-server
 docker compose -p "$PROJECT" "${FARGS[@]}" -f "$DIR/compose.ai.yml" up \
   -d --no-deps --force-recreate ai-server
