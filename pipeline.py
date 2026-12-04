@@ -84,6 +84,11 @@ CREATIVITY = {
     "balanced": {"voices": 4, "min_from": 1, "w_surprise": 2},  # 기본값
     "wild":     {"voices": 6, "min_from": 2, "w_surprise": 4},  # 어른이 상상 못한 놀이를 적극 선택
 }
+# 유형별 감각 채널 고정 (하드 설정). 기본: 조합 장면은 항상 '빛'.
+# 환경 변수로 바꿀 수 있다. 예) FORCE_CHANNELS="조합:빛,탐색:소리"  /  끄기: FORCE_CHANNELS=""
+FORCE_CHANNELS = dict(pair.split(":", 1) for pair in
+                      os.getenv("FORCE_CHANNELS", "조합:빛").replace(" ", "").split(",") if ":" in pair)
+
 MAX_RENDER_RETRY = 2      # ⑦ 검수 실패 시 재생성 횟수
 MIN_TOTAL = 12            # ④ 이 점수 미만이면 해당 유형은 "적합한 장면 없음"
 FULL_CONTEXT_LIMIT = 50   # 사례가 이 수 이하면 전부 프롬프트에 넣고, 넘으면 검색
@@ -271,6 +276,12 @@ def ideate(material: ConfirmedMaterial, cases: list[CaseCard],
     if voices:
         contents.append(block("child_voices", [v.model_dump() for v in voices]))
     contents.append(f"탐색, 변형, 조합 유형마다 정확히 {N_PER_TYPE}개씩, 총 {N_PER_TYPE * 3}개의 아이디어를 만들어라.")
+    for t, ch in FORCE_CHANNELS.items():
+        others = [x for x in ("탐색", "변형", "조합") if x != t]
+        contents.append(f"[고정 규칙] {t} 유형의 아이디어 {N_PER_TYPE}개는 모두 channel을 '{ch}'로 한다. "
+                        f"같은 채널 안에서 '{ch}'을 쓰는 방식(재료, 장면, 결과물)이 서로 확실히 달라야 한다. "
+                        f"이 경우 '같은 유형 안에서 같은 channel을 두 번 쓰지 않는다' 규칙은 {t} 유형에만 적용하지 않는다. "
+                        f"{'·'.join(others)} 유형은 '{ch}'를 쓰지 않는다.")
     system = load_prompt("03_ideate.md", N_PER_TYPE=N_PER_TYPE, N_TOTAL=N_PER_TYPE * 3,
                          MIN_FROM_VOICES=min_from_voices)
     result: IdeaSet = call_json(system, contents, IdeaSet, thinking=THINKING["ideate"], model=IDEA_MODEL)
@@ -310,6 +321,9 @@ def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
                  if i.type == t and i.id in by_id and by_id[i.id].type_fit > 1
                  and by_id[i.id].feasible and not by_id[i.id].violates_constraint
                  and total_of(by_id[i.id], w_surprise) >= MIN_TOTAL]
+        if t in FORCE_CHANNELS:  # 고정 채널: 해당 채널 후보만. 하나도 없으면 원래 후보로 대체
+            forced = [c for c in cands if c[0].channel == FORCE_CHANNELS[t]]
+            cands = forced or cands
         cands.sort(key=lambda p: (total_of(p[1], w_surprise), p[1].material_specificity), reverse=True)
         pools.append(cands[:top_k] or [None])
 
