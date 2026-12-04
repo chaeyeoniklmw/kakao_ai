@@ -28,7 +28,7 @@
 |---|---|
 | **Input** | `multipart/form-data` · 이미지 0~5장 + 필수 필드 9개 (`name`, `original_use`, `material_type[]`, `shape[]`, `size`, `color`, `properties[]`, `interest`, `constraints`) |
 | **Output** | 장면 3개 (`type`, `channel`, `title`, `use_shift`, `caption`, `image_url`, `verified` …) + `run_id` |
-| **Latency** | `/generate` 약 4~5분 (동기) · 부분 재생성 30초~2분 |
+| **Latency** | `/generate`  |
 | **Models** | Text `gemini-3.8-flash` (구조화 출력) · Image `gemini-nano-banana-2.1` |
 | **Stack** | Python 3.10+, FastAPI, Pydantic v2, google-genai SDK, httpx, Pillow |
 | **Storage** | DB 없음. 실행 단위로 `outputs/<run_id>/`에 이미지 + `result.json` 저장 |
