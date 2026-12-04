@@ -1,10 +1,11 @@
 # 자원도감 AI
 
-> 기업 잔여 소재(사진 + 메타데이터)를 입력받아 **놀이 장면 이미지 3장(탐색 · 변형 · 조합)** 을 생성하는 FastAPI 기반 멀티모달 생성 파이프라인.
+> 기업에서 나온 잔여 소재의 사진과 정보를 입력하면, 아이들이 그 소재로 노는 장면 이미지 3장을 생성하는 FastAPI 서버.
 
-![입력과 결과 예시](docs/images/example.jpg)
-
-텍스트 LLM이 소재 분석 → 아이디어 발산 → 블라인드 채점 → 유형별 선택을 수행하고, 이미지 모델이 장면을 렌더링한 뒤 텍스트 LLM이 원본 대비 검수합니다. 모든 모델 호출은 BAZE API Gateway를 경유합니다.
+```
+Input   소재 사진 0~5장 + 소재 정보 폼 (이름, 원래 용도, 재질, 모양, 크기, 색, 성질, 관심사, 제약)
+Output  놀이 장면 3개 (탐색 / 변형 / 조합). 장면마다 제목, 설명, 이미지 1장
+```
 
 ---
 
@@ -14,79 +15,114 @@
 - [Architecture](#architecture)
 - [Pipeline](#pipeline)
 - [Getting Started](#getting-started)
-- [API](#api)
+- [Usage](#usage)
+- [API Reference](#api-reference)
 - [Configuration](#configuration)
-- [Output & Monitoring](#output--monitoring)
+- [Development](#development)
 - [Project Structure](#project-structure)
-- [Docs](#docs)
+- [Documentation](#documentation)
 
 ---
 
 ## Overview
 
+### 생성 결과
+
+요청 한 번에 아래 세 유형의 장면을 하나씩 만듭니다. (예시는 지퍼 자투리 실행 결과)
+
+| 유형 | 정의 | 예시 |
+|---|---|---|
+| **탐색** | 소재 자체의 성질(소리, 빛, 촉감 등)을 관찰하는 놀이 | 지퍼를 천천히 당기며 이빨이 내는 소리 듣기 |
+| **변형** | 소재를 원래 용도와 전혀 다른 물건으로 바꾸는 놀이 | 지퍼를 오므려 단추를 삼키는 악어 입으로 |
+| **조합** | 소재 여러 개를 이어 큰 구조물을 만드는 놀이 | 반쯤 연 지퍼들을 이어 구슬이 굴러가는 길로 |
+
+각 장면은 텍스트 LLM이 아이디어를 만들고 이미지 모델이 그린 뒤, 텍스트 LLM이 원본 소재와 비교해 검수한 결과입니다.
+
+### 스펙
+
 | 항목 | 내용 |
 |---|---|
-| **Input** | `multipart/form-data` · 이미지 0~5장 + 필수 필드 9개 (`name`, `original_use`, `material_type[]`, `shape[]`, `size`, `color`, `properties[]`, `interest`, `constraints`) |
-| **Output** | 장면 3개 (`type`, `channel`, `title`, `use_shift`, `caption`, `image_url`, `verified` …) + `run_id` |
-| **Latency** | `/generate` 약 4~5분 (동기) · 부분 재생성 30초~2분 |
-| **Models** | Text `gemini-3.8-flash` (구조화 출력) · Image `gemini-nano-banana-2.1` |
-| **Stack** | Python 3.10+, FastAPI, Pydantic v2, google-genai SDK, httpx, Pillow |
-| **Storage** | DB 없음. 실행 단위로 `outputs/<run_id>/`에 이미지 + `result.json` 저장 |
+| **API** | `POST /generate` (`multipart/form-data`) → 장면 3개 + `run_id` 반환 |
+| **Latency** | 동기 처리, 약 4~5분. 장면 1개만 다시 만들 때 30초~2분 |
+| **Models** | 텍스트 `gemini-3.8-flash` (JSON 스키마 출력) · 이미지 `gemini-nano-banana-2.1` |
+| **Gateway** | 모든 모델 호출은 BAZE API Gateway 경유 (`BAZE_API_KEY` 필요) |
+| **Stack** | Python 3.10+, FastAPI, Pydantic v2, google-genai, httpx, Pillow |
+| **Storage** | DB 없음. 실행마다 `outputs/<run_id>/`에 이미지와 `result.json` 저장 |
 
-### 도메인 용어
+### 용어
 
-| 용어 | 정의 | 코드 |
+코드와 응답 필드에 반복해서 나오는 용어입니다.
+
+| 용어 | 의미 | 코드 |
 |---|---|---|
-| **놀이 유형** | 탐색(성질 탐구) · 변형(다른 용도로 전환) · 조합(다수 소재·인원의 구조물) | `PlayType` |
-| **감각 채널** | 놀이가 사용하는 감각 축 9종. 한 실행의 세 장면은 채널이 서로 달라야 함 | `Channel` |
-| **쓰임 전환** | `원래 쓰임 → 새 쓰임` 한 줄 요약. 양쪽 거리가 멀수록 고득점 | `Idea.use_shift` |
-| **run_id** | 실행 식별자 `YYYYmmdd-HHMMSS-xxxx`. 재생성 API의 키 | `save_run()` |
+| **놀이 유형** | 탐색 / 변형 / 조합 | `PlayType` |
+| **감각 채널** | 장면이 주로 쓰는 감각 축. `소리`, `빛`, `그림자`, `흔적·찍기`, `숨김·드러냄`, `몸·움직임`, `공간 만들기`, `이어 만드는 구조`, `대형 공동작업` 9종. 세 장면은 서로 다른 채널을 써야 함 | `Channel` |
+| **쓰임 전환** | `원래 쓰임 → 새 쓰임` 한 줄 요약 (예: `여닫는 잠금 부품 → 단추 삼키는 악어 턱`) | `Idea.use_shift` |
+| **run_id** | 실행 ID (`YYYYmmdd-HHMMSS-xxxx`). 결과 폴더 이름이자 재생성 API의 키 | `save_run()` |
 
 ---
 
 ## Architecture
 
-![시스템 구성](docs/images/architecture.png)
+```
+Client ── multipart ──▶ app.py ──▶ pipeline.py ──▶ BAZE Gateway ──▶ Gemini (text / image)
+                          │
+                          └──▶ outputs/<run_id>/ (PNG + result.json) ◀── monitor/ (read-only)
+```
 
-| 컴포넌트 | 역할 |
+| 파일 | 역할 |
 |---|---|
-| `app.py` (:8000) | API 서버. 입력 검증(Enum), 이미지 정규화, 결과 영속화. 모델 호출은 `run_in_threadpool`로 이벤트 루프 비차단 |
-| `pipeline.py` | 단계별 LLM 호출, 선택 로직(`pick_best`), 렌더·검수 루프 |
-| `schemas.py` | 단계별 I/O 스키마. Gemini `response_schema`로 그대로 전달 |
-| `prompts/` | 단계별 system prompt, 이미지 템플릿, 그림체 프리셋. 요청마다 파일에서 로드 (재시작 불필요) |
-| `data/case_cards.json` | 사례 DB. ③ 발산 · ④ 채점의 컨텍스트 |
-| `monitor/` (:8001) | 실행 기록 대시보드. `outputs/` read-only |
+| `app.py` (:8000) | HTTP 레이어. 폼 검증, 업로드 이미지 정규화(회전 보정·JPEG 변환), 결과 저장. 모델 호출은 `run_in_threadpool`로 실행해 이벤트 루프를 막지 않음 |
+| `pipeline.py` | 생성 로직 전체. 단계별 LLM 호출, 후보 선택(`pick_best`), 이미지 생성·검수 루프 |
+| `schemas.py` | 단계별 입출력 Pydantic 모델. Gemini `response_schema`로 그대로 넘겨 JSON 출력을 강제 |
+| `prompts/` | 단계별 시스템 프롬프트, 이미지 프롬프트 템플릿, 그림체 프리셋. 요청마다 파일을 다시 읽으므로 수정 후 재시작 불필요 |
+| `data/case_cards.json` | 기존 놀이 사례 모음. 아이디어 생성·채점 시 참고 자료로 주입 |
+| `monitor/` (:8001) | `outputs/`를 읽어 실행 기록을 보여 주는 대시보드 (별도 서버) |
 
 ---
 
 ## Pipeline
 
-3개 페이즈, 9개 스텝으로 구성됩니다.
+`POST /generate` 한 번은 아래 순서로 처리됩니다. LLM은 판단(분석, 아이디어, 점수, 검수)만 하고, 합계 계산과 선택은 코드가 합니다.
 
-| 페이즈 | 스텝 | 요약 |
-|---|---|---|
-| **Analyze** | ① ② | 입력·이미지에서 놀이 가능 속성 추출 → 확정 소재(`ConfirmedMaterial`) |
-| **Ideate & Select** | ②.5 ③ ④ 선택 | 아이 페르소나 관찰 → 후보 12개 발산 → 블라인드 채점 → 유형별 1개 선택 |
-| **Render & Verify** | ⑤ ⑥ ⑦ | 브리프 → 이미지 생성 → 검수, 실패 시 `fix_hint`로 재시도 (최대 2회). 유형 3개 병렬 |
+**1. 소재 분석**: `analyze_material` → `auto_confirm`
+사진과 폼을 LLM에 넘겨 소재 속성(재질, 형태, 성질 등)을 정리합니다. 폼에 입력된 값은 그대로 쓰고, 사진에서만 알 수 있는 정보는 AI 추정치로 추가합니다. 추정 신뢰도가 `low`인 항목은 버립니다. 결과는 `ConfirmedMaterial`.
 
-![생성 파이프라인](docs/images/pipeline.png)
+**2. 아이 반응 생성**: `imagine_children`
+성향이 다른 가상의 아이 4명이 이 소재를 처음 봤을 때의 말과 행동을 생성합니다. 어른 시점의 뻔한 아이디어를 줄이기 위한 다음 단계의 입력 재료입니다.
+
+**3. 아이디어 생성**: `ideate`
+소재 정보, 아이 반응, 사례 DB를 넣어 유형별 4개씩 총 12개의 후보(`Idea`)를 만듭니다.
+
+**4. 채점**: `score`
+12개 후보를 항목별 1~5점으로 채점합니다(소재 활용도, 쓰임 전환 거리, 의외성, 실현 가능성 등). 후보가 어느 입력에서 나왔는지는 가리고 채점해 편향을 줄입니다.
+
+**5. 선택**: `pick_best` (코드)
+가중합 점수로 유형별 1개를 고릅니다. 세 장면의 감각 채널이 겹치지 않는 조합 중 합계가 가장 높은 조합을 택하고, 실현 불가·제약 위반·`MIN_TOTAL` 미만 후보는 제외합니다.
+
+**6. 이미지 생성 + 검수**: `write_brief` → `render` → `verify` (유형 3개 병렬)
+장면을 영문 이미지 지시문으로 바꾸고, 원본 사진을 참조 이미지로 넣어 그립니다. 이어서 LLM이 원본과 비교해 7개 항목(소재 일치, 장면 일치, 안전한 묘사, 이미지 내 글자 없음 등)을 검사하고, 실패하면 수정 지시(`fix_hint`)를 붙여 최대 2회 다시 그립니다.
+
+재생성 API는 이 결과(`result.json`)를 재사용해 필요한 단계만 다시 실행합니다. ([API Reference](#api-reference) 참고)
 
 <details>
-<summary><b>스텝별 상세 (모델 · 프롬프트 · thinking · 실측 latency)</b></summary>
+<summary><b>단계별 상세 (함수 · 프롬프트 · thinking · 실측 latency)</b></summary>
 
-| 스텝 | 처리 | 모델 · 프롬프트 · thinking | Latency |
-|---|---|---|---|
-| ① analyze | 이미지 + 입력 → `MaterialAnalysis` (user_provided / ai_estimated / unverifiable) | Flash · `01_analyze.md` · low | ~12s |
-| ② auto_confirm | user 입력 전체 + confidence ≠ low인 추정 → `ConfirmedMaterial` | 코드 | 0s |
-| ②.5 imagine_children | 기질이 다른 아이 4명의 첫 반응 (`ChildVoice[]`) | Flash · `02_child_voices.md` · high | 30~50s |
-| ③ ideate | 유형별 4개, 총 12개 `Idea` | Flash · `03_ideate.md` · high | 95~150s |
-| ④ score | 출처 태그를 제거한 블라인드 루브릭 채점 (`ScoreSheet`) | Flash · `04_select.md` · high | 70~110s |
-| pick_best | 가중합 기준 유형별 1개, 채널 중복 금지, `MIN_TOTAL` 미만 제외 | 코드 | 0s |
-| ⑤ write_brief | 장면 → 영문 이미지 브리프 (`ImageBrief`) | Flash · `05_brief.md` · low | ~6s |
-| ⑥ render | 고정 템플릿 + 스타일 프리셋 + 참조 이미지(최대 3장) | Nano Banana · `06_render_template.txt` | 25~30s |
-| ⑦ verify | 원본 대비 7개 체크, `passed`는 코드에서 재계산 | Flash · `07_verify.md` · low | ~7s |
+| # | 함수 | 출력 | 프롬프트 · thinking | Latency |
+|---|---|---|---|---|
+| 1 | `analyze_material` | `MaterialAnalysis` (폼 값 / AI 추정 / 확인 불가로 구분) | `01_analyze.md` · low | ~12s |
+| 1 | `auto_confirm` | `ConfirmedMaterial` | 코드 | 0s |
+| 2 | `imagine_children` | `ChildVoice[]` ×4 | `02_child_voices.md` · high | 30~50s |
+| 3 | `ideate` | `Idea[]` ×12 | `03_ideate.md` · high | 95~150s |
+| 4 | `score` | `Score[]` ×12 | `04_select.md` · high | 70~110s |
+| 5 | `pick_best` | `TypePick[]` ×3 | 코드 | 0s |
+| 6 | `write_brief` | `ImageBrief` | `05_brief.md` · low | ~6s |
+| 6 | `render` | PNG | `06_render_template.txt` + 그림체 프리셋 + 참조 이미지 최대 3장 | 25~30s |
+| 6 | `verify` | `Verification` (7 checks, `passed`는 코드에서 재계산) | `07_verify.md` · low | ~7s |
 
-⑤~⑦은 `ThreadPoolExecutor(3)`로 유형별 병렬 실행. 프롬프트 설계 근거는 [PROMPT_DESIGN](docs/PROMPT_DESIGN.md).
+- 6단계는 `ThreadPoolExecutor(3)`로 유형별 병렬 실행.
+- 채점 합계: `소재활용×3 + 쓰임거리×3 + 의외성×w + 개방성 + 유형적합×2 + 시각화 + 배려 − 사례복제 5`. `w`는 `creativity` 설정에 따라 바뀜.
+- 프롬프트 설계 근거는 [PROMPT_DESIGN](docs/PROMPT_DESIGN.md).
 
 </details>
 
@@ -94,7 +130,20 @@
 
 ## Getting Started
 
-**Requirements**: Python 3.10+, BAZE API Key
+### Prerequisites
+
+- Python 3.10+
+- BAZE API Gateway 키 (`BAZE_API_KEY`)
+
+### Installation
+
+```bash
+git clone https://github.com/chaeyeoniklmw/kakao_ai.git
+```
+
+```bash
+cd kakao_ai
+```
 
 ```bash
 python3 -m venv .venv
@@ -105,35 +154,33 @@ python3 -m venv .venv
 ```
 
 ```bash
-cp .env.example .env    # BAZE_API_KEY 설정
+cp .env.example .env
 ```
+
+`.env`의 `BAZE_API_KEY`를 실제 키로 바꿉니다. 나머지 값은 기본값으로 동작합니다 ([Configuration](#configuration)).
+
+### Run
 
 ```bash
 .venv/bin/uvicorn app:app --port 8000
 ```
 
-| Endpoint | 용도 |
+| URL | 설명 |
 |---|---|
-| http://localhost:8000 | 테스트 UI |
-| http://localhost:8000/docs | Swagger UI |
+| http://localhost:8000 | 테스트 UI (폼 입력 → 생성 → 재생성) |
+| http://localhost:8000/docs | Swagger UI. 파일 업로드 포함 모든 API를 직접 호출 가능 |
 
-**Health check** — 게이트웨이 연결, 모델 목록, 구조화 출력 확인:
+게이트웨이 연결이 정상인지 먼저 확인하려면:
 
 ```bash
 .venv/bin/python check_baze.py
 ```
 
-**Batch test** — `test_materials/` 6종을 `/generate`로 일괄 실행 (서버 기동 상태에서):
-
-```bash
-.venv/bin/python run_tests.py
-```
-
 ---
 
-## API
+## Usage
 
-### `POST /generate`
+### 1. 장면 생성
 
 ```bash
 curl -X POST http://localhost:8000/generate \
@@ -149,88 +196,112 @@ curl -X POST http://localhost:8000/generate \
   -F constraints="슬라이더가 작아 삼킴 주의"
 ```
 
-<details>
-<summary><b>Request fields</b></summary>
+응답 (요약):
 
-| Field | Type | 설명 |
-|---|---|---|
-| `photos` | file[0..5] | jpeg · png · webp · heic. 서버에서 EXIF 회전 보정 → 긴 변 2000px → JPEG 정규화. 렌더 참조는 앞 3장 |
-| `name` | string | 소재 이름 |
-| `original_use` | string | 기존 쓰임 (`use_shift`의 좌변) |
-| `material_type` | enum[] | `종이·판지` `플라스틱` `섬유·원단` `목재` `금속` `고무` `유리` `스펀지·폼` `복합소재` `기타` `모름` |
-| `shape` | enum[] | `판·판재형` `시트·원단형` `원통·관형` `블록형` `조각형` `실·끈형` `비정형` `기타` `모름` |
-| `size` | string | 크기 및 두께 |
-| `color` | string | 색상 |
-| `properties` | enum[] | `잘 휘어져요` `잘 늘어나요` `단단해요` `부드러워요` `가벼워요` `속이 비어있어요` `서로 끼울 수 있어요` `쌓을 수 있어요` `빛이 통과해요` `거칠거칠해요` `기타` `모름` |
-| `interest` | string | 활용 목적. 조합 장면의 규모·인원에 반영 |
-| `constraints` | string | 제약 (쉼표 구분, 없으면 `없음`). 위반 후보는 선택에서 제외 |
-| `creativity` | `safe` \| `balanced` \| `wild` | optional, default `balanced` |
-| `style` | `clay_real` \| `clay` \| `sketch` | optional, default `IMAGE_STYLE` |
-| `provocation` | string | optional. ②.5에 전달되는 교사 질문 |
-
-- 배열 필드는 동일 키 반복 전송. Enum 외 값은 `422`.
-- `모름`은 user_provided에서 제외되고 ①에서 이미지 기반으로 추정, 선택된 `properties`는 확정 속성으로 취급.
-
-</details>
-
-<details>
-<summary><b>Errors</b></summary>
-
-| Status | 원인 |
-|---|---|
-| 400 | 미지원/디코딩 불가 이미지 |
-| 404 | 존재하지 않는 `run_id` |
-| 409 | 재생성에 필요한 중간 산출물이 없는 legacy 기록 |
-| 422 | 필수 필드 누락, Enum 위반, 잘못된 `play_type` |
-| 502 | 파이프라인 내부 예외 (게이트웨이 타임아웃 등). `detail`에 `ExceptionType: message` |
-
-</details>
-
-### Regenerate / Rerender
-
-이전 실행의 `result.json`에 저장된 중간 산출물을 재사용해 필요한 스텝만 재실행합니다. 요청 바디 없음. 결과는 항상 새 `run_id`로 저장되며 원본은 유지됩니다.
-
-| Endpoint | 동작 | 재실행 스텝 | Latency |
-|---|---|---|---|
-| `POST /regenerate/{run_id}` | 3장 전체 새 아이디어 | ②.5 ~ ⑦ | ~4m |
-| `POST /regenerate/{run_id}/{play_type}` | 1장만 차순위 후보로 교체 | ⑤ ~ ⑦ (후보 소진 시 ②.5 ~ ⑦) | 30~60s |
-| `POST /rerender/{run_id}` | 아이디어 유지, 이미지 3장 재생성 | ⑤ ~ ⑦ | 1~2m |
-| `POST /rerender/{run_id}/{play_type}` | 아이디어 유지, 이미지 1장 재생성 | ⑤ ~ ⑦ | ~35s |
-
-`play_type` ∈ `탐색` · `변형` · `조합`
-
-```bash
-curl -X POST http://localhost:8000/regenerate/20261204-042047-12b8/탐색
+```json
+{
+  "run_id": "20261204-052400-5784",
+  "mode": "full",
+  "seconds": 236,
+  "scenes": [
+    {
+      "type": "변형",
+      "channel": "숨김·드러냄",
+      "title": "뻐끔거리는 지퍼 악어 입",
+      "use_shift": "여닫는 잠금 부품 → 단추 삼키는 악어 턱",
+      "caption": "지퍼를 둥글게 오므려 만든 악어 입속으로 노란 단추를 쏙 집어넣어요.",
+      "image_url": "http://localhost:8000/outputs/20261204-052400-5784/변형.png",
+      "verified": true,
+      "attempts": 1
+    }
+  ],
+  "log_url": "http://localhost:8000/outputs/20261204-052400-5784/result.json"
+}
 ```
 
-![생성 · 재생성 API](docs/images/regenerate.png)
+### 2. 마음에 안 드는 장면만 다시 만들기
 
-<details>
-<summary><b>Response fields (재생성 관련)</b></summary>
+받은 `run_id`로 호출합니다. 나머지 장면은 그대로 유지됩니다.
+
+```bash
+# 탐색 장면을 다른 아이디어로 교체
+curl -X POST http://localhost:8000/regenerate/20261204-052400-5784/탐색
+```
+
+```bash
+# 변형 장면은 아이디어 그대로, 그림만 다시
+curl -X POST http://localhost:8000/rerender/20261204-052400-5784/변형
+```
+
+---
+
+## API Reference
+
+| Method | Path | 설명 | Latency |
+|---|---|---|---|
+| `POST` | `/generate` | 소재 입력 → 장면 3개 생성 | 4~5m |
+| `POST` | `/regenerate/{run_id}` | 소재 분석만 재사용, 3개 모두 새 아이디어로 | ~4m |
+| `POST` | `/regenerate/{run_id}/{play_type}` | 1개만 다음 순위 후보로 교체 | 30~70s |
+| `POST` | `/rerender/{run_id}` | 아이디어 유지, 이미지 3장만 다시 생성 | 1~2m |
+| `POST` | `/rerender/{run_id}/{play_type}` | 아이디어 유지, 이미지 1장만 다시 생성 | ~30s |
+| `GET` | `/outputs/{run_id}/{file}` | 생성된 이미지, `result.json` | — |
+
+- `play_type`: `탐색` · `변형` · `조합`
+- 재생성·재렌더링은 요청 바디가 없습니다. 결과는 항상 **새 `run_id`** 로 저장되고 원본은 남습니다.
+
+### `POST /generate` request
+
+`multipart/form-data`. 배열 필드는 같은 키를 반복해서 보냅니다 (`-F shape=A -F shape=B`).
+
+| Field | Type | Required | 설명 |
+|---|---|---|---|
+| `photos` | file[] | – | 0~5장. jpeg · png · webp · heic. 서버에서 회전 보정 후 JPEG(긴 변 2000px)로 변환. 이미지 생성 참조에는 앞 3장 사용 |
+| `name` | string | ✓ | 소재 이름 |
+| `original_use` | string | ✓ | 원래 용도. `use_shift`의 왼쪽 값이 됨 |
+| `material_type` | enum[] | ✓ | `종이·판지` `플라스틱` `섬유·원단` `목재` `금속` `고무` `유리` `스펀지·폼` `복합소재` `기타` `모름` |
+| `shape` | enum[] | ✓ | `판·판재형` `시트·원단형` `원통·관형` `블록형` `조각형` `실·끈형` `비정형` `기타` `모름` |
+| `size` | string | ✓ | 크기 및 두께 |
+| `color` | string | ✓ | 색상 |
+| `properties` | enum[] | ✓ | `잘 휘어져요` `잘 늘어나요` `단단해요` `부드러워요` `가벼워요` `속이 비어있어요` `서로 끼울 수 있어요` `쌓을 수 있어요` `빛이 통과해요` `거칠거칠해요` `기타` `모름` |
+| `interest` | string | ✓ | 활용 목적. 조합 장면의 규모·인원에 반영 |
+| `constraints` | string | ✓ | 주의사항(쉼표 구분). 없으면 `없음`. 위반하는 후보는 선택에서 제외 |
+| `creativity` | enum | – | `safe` · `balanced`(기본) · `wild`. 채점에서 의외성 가중치를 조절 |
+| `style` | enum | – | `clay_real` · `clay` · `sketch`. 기본값은 `IMAGE_STYLE` |
+| `provocation` | string | – | 아이 반응 생성 단계에 넣을 교사 질문 (예: "이게 살아 있다면?") |
+
+`모름`을 고른 항목은 사진을 보고 AI가 추정합니다.
+
+### Response
 
 | Field | 설명 |
 |---|---|
-| `regenerated_from` | 원본 `run_id` |
-| `regenerated_types` | 재생성한 유형 |
-| `mode` | `full` · `new_ideas` · `next_candidate` · `rerender` |
-| `scenes[].kept_from` | 유지된 장면의 원본 `run_id` |
+| `run_id` | 실행 ID. 재생성 API의 키 |
+| `mode` | 실행 경로. `full` · `new_ideas` · `next_candidate` · `rerender` |
+| `seconds` | 총 소요 시간 |
+| `scenes[]` | `type`, `channel`, `title`, `use_shift`, `child_says`, `caption`, `image_url`, `verified`, `attempts` |
+| `scenes[].kept_from` | 재생성 시 그대로 유지된 장면의 원본 `run_id` |
+| `regenerated_from` / `regenerated_types` | 재생성 원본 `run_id`와 다시 만든 유형 |
+| `log_url` | 중간 결과 전체가 담긴 `result.json` 경로 |
 
-유형별 재생성은 유지 장면과 채널 중복을 피하고, `used_titles`(실행 체인 내 유형별 사용 이력)에 있는 후보는 제외합니다.
+### Errors
 
-</details>
-
-<details>
-<summary><b>Step API (백엔드 연동용)</b></summary>
-
-사용자 확인 단계를 분리하는 플로우용. 상세는 [DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md#4-api-명세).
-
-| Endpoint | 스텝 |
+| Status | 원인 |
 |---|---|
-| `POST /analyze` | ① |
-| `POST /scenes` | ③ ~ ⑦ (`ConfirmedMaterial` 입력) |
-| `POST /cases/extract` | ⓪ 사례 자료 → `CaseCard` (admin) |
+| `400` | 지원하지 않거나 열 수 없는 이미지 |
+| `404` | 없는 `run_id` |
+| `409` | 재생성에 필요한 중간 결과가 없는 예전 실행 기록 |
+| `422` | 필수 필드 누락, 허용되지 않은 enum 값, 잘못된 `play_type` |
+| `502` | 파이프라인 내부 오류 (게이트웨이 타임아웃 등). `detail`에 `ExceptionType: message` |
 
-</details>
+### 단계별 API
+
+사용자가 분석 결과를 확인·수정한 뒤 생성하는 흐름처럼, 단계를 나눠 호출해야 할 때 사용합니다. 명세는 [DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md#4-api-명세).
+
+| Path | 수행 단계 |
+|---|---|
+| `POST /analyze` | 1. 소재 분석 |
+| `POST /scenes` | 2~6 (`ConfirmedMaterial`을 입력으로 받음) |
+| `POST /cases/extract` | 사례 자료 → `CaseCard` 변환 (사례 DB 관리용) |
 
 ---
 
@@ -240,40 +311,59 @@ curl -X POST http://localhost:8000/regenerate/20261204-042047-12b8/탐색
 
 | Variable | Default | 설명 |
 |---|---|---|
-| `BAZE_API_KEY` | — (required) | 게이트웨이 인증 키 |
-| `TEXT_MODEL` | `gemini-3.8-flash` | ① ②.5 ⑤ ⑦ |
-| `IDEA_MODEL` | `TEXT_MODEL` | ③ ④ 분리 지정 |
-| `IMAGE_MODEL` | `gemini-nano-banana-2.1` | ⑥ |
-| `IMAGE_SIZE` / `IMAGE_ASPECT` | `1K` / `4:3` | 렌더 해상도·비율 |
-| `IMAGE_STYLE` | `clay_real` | 스타일 프리셋 (`prompts/styles/*.txt`) |
-| `THINKING_VOICES` / `THINKING_IDEATE` / `THINKING_SCORE` | `high` | ②.5 / ③ / ④ thinking level. `THINKING_SCORE=low` 시 ④ 68~112s → 16~23s (평가 중) |
-| `FORCE_CHANNELS` | (none) | 유형별 채널 고정. 예) `조합:빛`, `조합:빛,탐색:소리` |
-
-```bash
-FORCE_CHANNELS="조합:빛" .venv/bin/uvicorn app:app --port 8000
-```
+| `BAZE_API_KEY` | **required** | 게이트웨이 인증 키 |
+| `TEXT_MODEL` | `gemini-3.8-flash` | 텍스트 단계 전체에 쓰는 모델 |
+| `IDEA_MODEL` | `TEXT_MODEL` | 3. 아이디어 생성 · 4. 채점만 다른 모델로 바꿀 때 |
+| `IMAGE_MODEL` | `gemini-nano-banana-2.1` | 이미지 생성 모델 |
+| `IMAGE_SIZE` / `IMAGE_ASPECT` | `1K` / `4:3` | 생성 이미지 해상도·비율 |
+| `IMAGE_STYLE` | `clay_real` | 기본 그림체 (`prompts/styles/*.txt`) |
+| `THINKING_VOICES` / `THINKING_IDEATE` / `THINKING_SCORE` | `high` | 2 / 3 / 4단계의 thinking level. `THINKING_SCORE=low`면 채점이 70~110s → 16~23s (품질 검토 중) |
+| `FORCE_CHANNELS` | (없음) | 유형별 감각 채널 고정. 예: `조합:빛`, `조합:빛,탐색:소리` |
 
 ---
 
-## Output & Monitoring
+## Development
+
+### 테스트 소재로 일괄 실행
+
+`test_materials/`의 소재 6종을 `/generate`로 실행합니다. 서버가 떠 있어야 합니다.
+
+```bash
+.venv/bin/python run_tests.py              # 전체
+```
+
+```bash
+.venv/bin/python run_tests.py 03           # 이름에 03이 들어간 소재만
+```
+
+옵션: `--no-photo`, `--creativity wild`, `--style sketch`, `--provocation "..."`, `--url http://...`
+
+### 결과 디버깅
+
+실행마다 아래 파일이 남습니다.
 
 ```
 outputs/<run_id>/
-├── input_1.jpg     # 정규화된 입력 이미지 (재생성 입력으로 재사용)
-├── 탐색.png
-├── 변형.png
-├── 조합.png
-└── result.json     # input, analysis, child_voices, ideas(12), scores, scenes(image_prompt, verification),
-                    # timings, used_titles, regenerated_from, mode
+├── input_1.jpg     # 정규화된 입력 사진 (재생성 때 재사용)
+├── 탐색.png · 변형.png · 조합.png
+└── result.json     # 모든 단계의 중간 결과 + 단계별 소요 시간
 ```
 
-품질 이슈 트레이싱: `scenes[].image_prompt` → `verification` → `scores` → `ideas` 순으로 역추적.
+결과가 이상하면 `result.json`을 뒤에서부터 봅니다: `scenes[].verification`(검수) → `scenes[].image_prompt`(이미지 지시문) → `scores`(채점) → `ideas`(후보) → `analysis`(소재 분석).
 
-**Monitor** — `outputs/`를 15초 주기로 폴링해 latency, 스텝별 평균, 소재별 최신 결과를 표시:
+### 모니터
+
+`outputs/`를 읽어 실행 기록, 단계별 평균 소요 시간, 소재별 최신 결과를 보여 주는 대시보드입니다 (15초마다 갱신).
 
 ```bash
-.venv/bin/uvicorn monitor.app:app --port 8001    # OUTPUTS_DIR로 경로 변경 가능
+.venv/bin/uvicorn monitor.app:app --port 8001
 ```
+
+다른 위치의 결과를 보려면 `OUTPUTS_DIR=/path/to/outputs`를 지정합니다.
+
+### 프롬프트 수정
+
+`prompts/`의 파일은 요청마다 다시 읽으므로 서버 재시작 없이 바로 반영됩니다. 수정 후 `run_tests.py`로 같은 소재를 돌려 이전 `result.json`과 비교합니다. 설계 근거는 [PROMPT_DESIGN](docs/PROMPT_DESIGN.md).
 
 ---
 
@@ -282,25 +372,25 @@ outputs/<run_id>/
 ```
 kakao_ai/
 ├── app.py               # FastAPI 엔드포인트, 입력 검증, 이미지 정규화, 결과 저장
-├── pipeline.py          # 파이프라인 스텝, 선택 로직, 렌더·검수 루프
-├── schemas.py           # Pydantic 스키마 (입력 Enum 포함)
-├── prompts/             # system prompt (*.md), 이미지 템플릿, styles/
+├── pipeline.py          # 단계별 LLM 호출, 후보 선택, 이미지 생성·검수 루프
+├── schemas.py           # Pydantic 입출력 스키마 (폼 enum 포함)
+├── prompts/             # 단계별 프롬프트(*.md), 이미지 템플릿, styles/
 ├── data/                # case_cards.json (사례 DB)
 ├── static/              # 테스트 UI
-├── monitor/             # 모니터링 서버
-├── test_materials/      # 테스트 픽스처 6종 (photo.jpg + material.json)
-├── run_tests.py         # 배치 테스트 러너
-├── check_baze.py        # 게이트웨이 헬스 체크
+├── monitor/             # 모니터 서버 (:8001)
+├── test_materials/      # 테스트 소재 6종 (photo.jpg + material.json)
+├── run_tests.py         # 일괄 실행 스크립트
+├── check_baze.py        # 게이트웨이 연결 확인
 ├── reports/             # 실험 리포트
-└── docs/                # 가이드 문서, 다이어그램 (images/, 소스: diagrams.html)
+└── docs/                # 가이드 문서
 ```
 
 ---
 
-## Docs
+## Documentation
 
-| 문서 | 내용 |
-|---|---|
-| [USER_GUIDE](docs/USER_GUIDE.md) | 테스트 UI 사용법, 입력 가이드, FAQ (비개발 직군 대상) |
-| [DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md) | API 명세, 데이터 모델, 결과 로그, 프롬프트 수정 워크플로, 배포·연동 |
-| [PROMPT_DESIGN](docs/PROMPT_DESIGN.md) | 스텝별 입력 구성 원칙과 프롬프트 설계 근거 |
+| 문서 | 대상 | 내용 |
+|---|---|---|
+| [USER_GUIDE](docs/USER_GUIDE.md) | 기획·운영 | 테스트 UI 사용법, 입력 가이드, FAQ |
+| [DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md) | 개발 | API 상세 명세, 데이터 모델, 결과 로그 구조, 배포·연동 |
+| [PROMPT_DESIGN](docs/PROMPT_DESIGN.md) | 개발·기획 | 단계별 입력 구성과 프롬프트 설계 근거 |
