@@ -66,7 +66,7 @@ THINKING = {
     "voices": os.getenv("THINKING_VOICES", "high"),   # ②.5 아이 시점
     "ideate": os.getenv("THINKING_IDEATE", "high"),   # ③ 발산
     "score":  os.getenv("THINKING_SCORE", "high"),    # ④ 채점 (low로 바꾸면 70~90초 빠름, 검토 중)
-}      # prompts/styles/<이름>.txt — clay(기본) | sketch
+}
 
 # 그림체가 clay일 때 놀이 유형별 고정 배경색: 글을 읽지 않아도 세 장면의 유형이 구분된다.
 # 빛·그림자 채널은 어두운 공간이 필요해 예외로 dim room.
