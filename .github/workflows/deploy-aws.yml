@@ -15,8 +15,8 @@ concurrency:
 
 jobs:
   deploy:
-    # The workflow stays inert until the AWS trust role, target instance, and key parameter are configured.
-    if: ${{ vars.AWS_ROLE_ARN != '' && vars.EC2_INSTANCE_ID != '' && vars.BAZE_SSM_PARAMETER != '' }}
+    # Build and publish once OIDC is configured. EC2 deployment waits for the BAZE parameter.
+    if: ${{ vars.AWS_ROLE_ARN != '' && vars.EC2_INSTANCE_ID != '' }}
     runs-on: ubuntu-latest
     env:
       AWS_REGION: ${{ vars.AWS_REGION || 'ap-southeast-2' }}
@@ -34,18 +34,16 @@ jobs:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Ensure ECR repository exists
+      - name: Verify ECR repository
+        run: aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null
+
+      - name: Resolve image URI
+        id: image
         run: |
-          if ! aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" >/dev/null 2>&1; then
-            aws ecr create-repository \
-              --repository-name "$ECR_REPOSITORY" \
-              --image-scanning-configuration scanOnPush=true \
-              --image-tag-mutability IMMUTABLE >/dev/null
-          fi
           ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
           REGISTRY="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
-          echo "REGISTRY=$REGISTRY" >> "$GITHUB_ENV"
-          echo "ECR_IMAGE=$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA" >> "$GITHUB_ENV"
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
+          echo "image=$REGISTRY/$ECR_REPOSITORY:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Log in to Amazon ECR
         uses: aws-actions/amazon-ecr-login@v2
@@ -59,11 +57,12 @@ jobs:
           context: .
           file: Dockerfile
           push: true
-          tags: ${{ env.ECR_IMAGE }}
+          tags: ${{ steps.image.outputs.image }}
 
       - name: Deploy image through Systems Manager
+        if: ${{ vars.BAZE_SSM_PARAMETER != '' }}
         env:
-          ECR_IMAGE: ${{ env.ECR_IMAGE }}
+          ECR_IMAGE: ${{ steps.image.outputs.image }}
         run: |
           python3 - <<'PY'
           import json
@@ -122,3 +121,7 @@ jobs:
           done
           echo "Timed out waiting for the SSM deployment command."
           exit 1
+
+      - name: Explain the pending BAZE setting
+        if: ${{ vars.BAZE_SSM_PARAMETER == '' }}
+        run: echo "Image built and pushed. Set BAZE_SSM_PARAMETER after storing the SecureString to enable EC2 deployment."
