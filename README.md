@@ -43,7 +43,6 @@ Output  놀이 장면 3개 (탐색 / 변형 / 조합). 장면마다 제목, 설�
 | 항목 | 내용 |
 |---|---|
 | **API** | `POST /generate` (`multipart/form-data`) → 장면 3개 + `run_id` 반환 |
-| **Latency** | 동기 처리, 약 4~5분. 장면 1개만 다시 만들 때 30초~2분 |
 | **Models** | 텍스트 `gemini-3.8-flash` (JSON 스키마 출력) · 이미지 `gemini-nano-banana-2.1` |
 | **Gateway** | 모든 모델 호출은 BAZE API Gateway 경유 (`BAZE_API_KEY` 필요) |
 | **Stack** | Python 3.10+, FastAPI, Pydantic v2, google-genai, httpx, Pillow |
