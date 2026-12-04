@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 PlayType = Literal["탐색", "변형", "조합"]
 # 감각 채널: 세 장면이 서로 다른 채널을 쓰도록 선택 단계에서 강제한다 (pipeline.pick_best)
@@ -59,17 +59,36 @@ class CaseCard(BaseModel):
 
 
 # ── 1. 소재 분석 ────────────────────────────────────────────
+# 소재 입력 화면(2. 소재 입력)의 선택지. 화면 칩과 글자까지 같게 유지한다.
+MaterialKind = Literal["종이·판지", "플라스틱", "섬유·원단", "목재", "금속", "고무", "유리", "스펀지·폼",
+                       "복합소재", "기타", "모름"]
+ShapeKind = Literal["판·판재형", "시트·원단형", "원통·관형", "블록형", "조각형", "실·끈형", "비정형", "기타", "모름"]
+PropertyKind = Literal["잘 휘어져요", "잘 늘어나요", "단단해요", "부드러워요", "가벼워요", "속이 비어있어요",
+                       "서로 끼울 수 있어요", "쌓을 수 있어요", "빛이 통과해요", "거칠거칠해요", "기타", "모름"]
+
+
+def _as_list(v):
+    """예전 실행 기록(재질을 글자 하나로 저장)도 읽을 수 있게 문자열을 리스트로 바꾼다."""
+    if v is None or isinstance(v, list):
+        return v
+    return [x.strip() for x in str(v).split(",") if x.strip()]
+
+
 class UserMaterialInput(BaseModel):
-    """사용자가 폼에 입력하는 소재 정보 (전부 선택 항목)."""
-    name: Optional[str] = None
-    industry: Optional[str] = None
-    size: Optional[str] = None
-    quantity: Optional[str] = None
-    material_type: Optional[str] = None
-    description: Optional[str] = Field(None, description="생김새 설명: 색, 모양, 질감, 두께 (사진이 없을 때 이미지의 근거)")
-    constraints: Optional[str] = Field(None, description="알려진 제약 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음)")
-    interest: Optional[str] = Field(None, description="알아보고 싶은 활용 (예: 단체 프로그램, 유아반 감각 놀이)")
-    memo: Optional[str] = None
+    """소재 입력 화면의 값. 화면에서는 전부 필수지만, 예전 실행 기록을 다시 읽을 수 있도록 스키마는 선택 항목으로 둔다."""
+    model_config = ConfigDict(extra="ignore")
+
+    name: Optional[str] = Field(None, description="소재 이름 (예: 종이관)")
+    original_use: Optional[str] = Field(None, description="기존 쓰임 (예: 원단을 감는 데 사용했어요)")
+    material_type: Optional[list[str]] = Field(None, description="재질 (복수 선택)")
+    shape: Optional[list[str]] = Field(None, description="형태 (복수 선택)")
+    size: Optional[str] = Field(None, description="크기 및 두께 (예: 지름 약 8cm, 길이 30~60cm, 두께 약 3mm)")
+    color: Optional[str] = Field(None, description="색상 (예: 갈색)")
+    properties: Optional[list[str]] = Field(None, description="물성 및 특징 (복수 선택)")
+    interest: Optional[str] = Field(None, description="알아보고 싶은 활용 (예: 유아 놀이 프로그램)")
+    constraints: Optional[str] = Field(None, description="기타 특이사항 및 제약 (예: 자르면 가루가 날림)")
+
+    _lists = field_validator("material_type", "shape", "properties", mode="before")(_as_list)
 
 
 class Feature(BaseModel):

@@ -10,11 +10,14 @@
 
 ## 최근 변경 (2026-12-04)
 
-기존 커밋 `38adc7a` 위에 아래 3개 커밋이 추가되었습니다.
+기존 커밋 `38adc7a` 위에 아래 커밋이 추가되었습니다.
 
 1. `8a0a470` 같은 입력으로 다시 만들기(`POST /regenerate/{run_id}`) 추가. 이전 실행에 저장된 입력값·사진으로 모델 전체를 처음부터 다시 돌려 새 폴더에 저장합니다. 같은 초에 끝난 요청끼리 저장 폴더 이름(`run_id`)이 겹쳐 500 오류가 나던 문제도 수정했습니다.
 2. `134de50` 생성 모니터 추가 (소요 시간, 단계별 평균 시간, 소재별 최신 결과).
 3. `04b4c68` 생성 모니터를 메인 서버에서 분리해 별도 서버(`monitor/`)로 옮기고, 아래에 실행 방법을 추가했습니다.
+4. `585456b` 조합 장면의 감각 채널을 '빛'으로 고정 (`FORCE_CHANNELS`).
+5. `ac83b78` 유형별 재생성(`POST /regenerate/{run_id}/{play_type}`) 추가.
+6. `/generate` 입력을 소재 입력 화면(소재 이름·기존 쓰임·재질·형태·크기 및 두께·색상·물성 및 특징·알아보고 싶은 활용·기타 특이사항 및 제약)과 같게 맞추고, 테스트 화면에 재질·형태·물성 선택 칩과 장면별 다시 만들기 버튼을 추가.
 
 받아서 실행할 때는 두 서버를 따로 켭니다. 8000번이 메인 AI 서버(입력 → 출력), 8001번이 모니터 화면입니다.
 
@@ -30,18 +33,45 @@ git pull origin main
 .venv/bin/uvicorn monitor.app:app --port 8001
 ```
 
-### 다시 만들기 API
+### 생성 · 재생성 API (Swagger `/docs`의 "생성" 묶음)
 
-| 요청 | 하는 일 |
-|---|---|
-| `POST /regenerate/{run_id}` | 세 유형(탐색·변형·조합) 전체를 같은 입력으로 처음부터 다시 만든다 |
-| `POST /regenerate/{run_id}/{play_type}` | `play_type`(`탐색`·`변형`·`조합`) 하나만 다시 만들고 나머지 두 장면은 그대로 둔다. ① 분석은 이전 결과를 재사용하고, 새 장면은 남은 두 장면과 감각 채널이 겹치지 않으며 이전과 같은 제목은 고르지 않는다 |
+| 요청 | 하는 일 | 소요 |
+|---|---|---|
+| `POST /generate` | 소재 입력 화면 값 → 장면 3장(탐색·변형·조합) 생성 | 4~5분 |
+| `POST /regenerate/{run_id}` | 재생성(전체). 저장된 입력·사진으로 모델 전체를 처음부터 다시 돌려 3장을 새로 만든다 | 4~5분 |
+| `POST /regenerate/{run_id}/{play_type}` | 재생성(유형별). `play_type`(`탐색`·`변형`·`조합`) 한 장만 새로 만들고 나머지 두 장은 그대로 둔다. ① 분석은 이전 결과를 재사용하고, 새 장면은 남은 두 장면과 감각 채널이 겹치지 않으며 이전과 같은 제목은 고르지 않는다 | 약 4~5분 (발산·채점을 다시 돌리므로 전체와 비슷) |
 
-둘 다 결과를 새 `run_id` 폴더에 저장하고 원래 결과는 남긴다. 응답의 `regenerated_from`에 원래 `run_id`가, 유형별 다시 만들기는 `regenerated_types`에 다시 만든 유형이 들어간다.
+`/generate` 입력은 소재 입력 화면과 같고 모두 필수다. 재질·형태·물성은 같은 키를 여러 번 보내 복수 선택한다.
+
+| 폼 필드 | 화면 이름 | 값 |
+|---|---|---|
+| `photos` | 1. 사진 등록 | 사진 0~5장 |
+| `name` | 소재 이름 | 예) 종이관 |
+| `original_use` | 기존 쓰임 | 예) 원단을 감는 데 사용했어요 |
+| `material_type` | 재질 (복수) | 종이·판지, 플라스틱, 섬유·원단, 목재, 금속, 고무, 유리, 스펀지·폼, 복합소재, 기타, 모름 |
+| `shape` | 형태 (복수) | 판·판재형, 시트·원단형, 원통·관형, 블록형, 조각형, 실·끈형, 비정형, 기타, 모름 |
+| `size` | 크기 및 두께 | 예) 지름 약 8cm, 길이 30~60cm, 두께 약 3mm |
+| `color` | 색상 | 예) 갈색 |
+| `properties` | 물성 및 특징 (복수) | 잘 휘어져요, 잘 늘어나요, 단단해요, 부드러워요, 가벼워요, 속이 비어있어요, 서로 끼울 수 있어요, 쌓을 수 있어요, 빛이 통과해요, 거칠거칠해요, 기타, 모름 |
+| `interest` | 알아보고 싶은 활용 | 예) 유아 놀이 프로그램 |
+| `constraints` | 기타 특이사항 및 제약 | 예) 자르면 가루가 날림. 없으면 `없음` |
+| `creativity`, `style`, `provocation` | (화면 없음, 고급) | 기본값 `balanced`, `clay_real`, 없음 |
+
+"모름"은 분석 단계에서 사진으로 추정하고, 고른 물성은 사용자가 확인한 사실로 취급한다. 선택지 밖의 값은 422로 거절한다.
+
+```bash
+curl -X POST http://localhost:8000/generate -F photos=@photo.jpg -F name=지퍼 -F original_use="의류 부자재" -F material_type=플라스틱 -F material_type=섬유·원단 -F shape=실·끈형 -F size="길이 약 20cm" -F color="여러 색" -F properties="잘 휘어져요" -F properties="서로 끼울 수 있어요" -F interest="유아 놀이 프로그램" -F constraints="슬라이더가 작아 삼킴 주의"
+```
+
+```bash
+curl -X POST http://localhost:8000/regenerate/<run_id>
+```
 
 ```bash
 curl -X POST http://localhost:8000/regenerate/<run_id>/탐색
 ```
+
+재생성은 모두 결과를 새 `run_id` 폴더에 저장하고 원래 결과는 남긴다. 응답의 `regenerated_from`에 원래 `run_id`가, 유형별 재생성은 `regenerated_types`에 다시 만든 유형이, 유지된 장면에는 `kept_from`이 들어간다.
 
 조합 장면은 감각 채널을 '빛'으로 고정한다(`FORCE_CHANNELS`, 기본 `조합:빛`). 끄려면 `FORCE_CHANNELS=""`.
 
@@ -151,7 +181,7 @@ Spring → FastAPI 호출 형태:
 ```
 POST /analyze  (multipart/form-data)
   photos:     파일 1~5개
-  user_input: '{"name":"PVC 배관 연결부품","quantity":"약 500개","memo":"생산 후 남은 재고"}'
+  user_input: '{"name":"PVC 배관 연결부품","original_use":"배관 연결","material_type":["플라스틱"],"shape":["원통·관형"],"properties":["단단해요","서로 끼울 수 있어요"]}'
 ```
 
 **저장**: 응답 전체를 `material_analysis_ai`(AI 초안)로 저장한다. 사용자 수정본과 섞지 않는다. 나중에 "AI가 얼마나 틀렸나"를 측정하는 데이터가 된다.
@@ -286,7 +316,7 @@ Fine ink line illustration with light hatching and a soft, muted watercolor wash
 사용자 화면에는 "소재 입력 → 이미지 3장"만 보인다. 내부에서는 텍스트 모델 단계가 모두 끝난 뒤 이미지 모델로 넘어간다.
 
 ```
-입력(사진 0~5장 + 이름·생김새 설명·메모, creativity, provocation)
+입력(사진 0~5장 + 소재 입력 화면 값, creativity, provocation)
  → ① 분석            텍스트   사진이 없으면 입력 텍스트만으로 추정 (confidence ≤ medium)
  → ② 자동 확인        코드     사용자 입력 전부 + AI 추정 중 low가 아닌 것 (auto_confirm)
  → ②.5 아이 시점 발산  텍스트   creativity가 safe가 아닐 때만 (02_child_voices.md)
@@ -294,13 +324,7 @@ Fine ink line illustration with light hatching and a soft, muted watercolor wash
  → ⑥ 렌더링 → ⑦ 검수   이미지 + 텍스트
 ```
 
-| 폼 필드 | 설명 |
-|---|---|
-| `photos` | 선택. 없으면 텍스트만으로 그린다 (text-to-image) |
-| `name`, `description` | 사진이 없으면 둘 중 하나는 필수. `description`(색·모양·질감·두께)이 구체적일수록 소재가 정확히 그려진다 |
-| `quantity`, `size`, `material_type`, `industry`, `memo` | 선택 |
-| `creativity` | `safe` / `balanced`(기본) / `wild` |
-| `provocation` | 선택. 교사가 아이들에게 던지는 질문 (예: "이 원단이 살아 있다면?") |
+폼 필드는 위 [생성 · 재생성 API](#생성--재생성-api-swagger-docs의-생성-묶음) 표를 따른다. 사진이 없으면 이름·재질·형태·크기·색상만으로 그린다 (text-to-image).
 
 결과는 `outputs/<실행시각>/`에 이미지 3장 + `result.json`(아이 시점 기록, 후보 12개, 점수, 이미지 프롬프트)으로 저장된다.
 

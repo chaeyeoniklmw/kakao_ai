@@ -20,7 +20,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 import pipeline
-from schemas import CaseCard, ConfirmedMaterial, MaterialAnalysis, UserMaterialInput
+from schemas import (CaseCard, ConfirmedMaterial, MaterialAnalysis, MaterialKind, PropertyKind, ShapeKind,
+                     UserMaterialInput)
 
 app = FastAPI(title="자원도감 AI")
 
@@ -48,39 +49,33 @@ async def read_photos(files: list[UploadFile]) -> list[bytes]:
     return out
 
 
-@app.post("/generate", tags=["결과 테스트"])
+@app.post("/generate", tags=["생성"])
 async def generate(
     request: Request,
-    photos: list[UploadFile] = File(default=[], description="소재 사진 0~5장 (선택). 첫 장이 대표 사진, 이미지 참조는 앞 3장"),
-    name: Optional[str] = Form(None, description="소재 이름 (예: 기저귀 제조공정 원단). 사진이 없으면 이름이나 생김새 설명 중 하나는 필수"),
-    description: Optional[str] = Form(None, description="생김새 설명: 색, 모양, 질감, 두께 (예: 흰색 얇은 부직포, 살짝 늘어남, 폭 40cm 롤). 사진이 없을 때 이미지의 근거"),
-    quantity: Optional[str] = Form(None, description="수량 (예: 대형 롤 3개)"),
-    size: Optional[str] = Form(None, description="크기 (예: 폭 1.5m)"),
-    material_type: Optional[str] = Form(None, description="재질 (예: 부직포)"),
-    industry: Optional[str] = Form(None, description="업종"),
-    constraints: Optional[str] = Form(None, description="알려진 제약. 쉼표로 여러 개 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음). 어기는 활동은 제외"),
-    interest: Optional[str] = Form(None, description="알아보고 싶은 활용 (예: 단체 프로그램). 조합 장면의 인원·규모에 반영"),
-    memo: Optional[str] = Form(None, description="메모"),
-    style: Literal["clay", "clay_real", "sketch"] = Form(pipeline.IMAGE_STYLE, description="그림체. clay_real(기본): 클레이 + 현실적인 아이 비율·크기 / clay: 작은 클레이 인형 / sketch: 교사 기록 드로잉. 셋 다 유형별 배경색 고정"),
-    creativity: Literal["safe", "balanced", "wild"] = Form(
-        "balanced", description="safe: 검증된 패턴 위주(빠름) / balanced: 아이 시점 4명 / wild: 아이 시점 6명 + 놀라움 점수 가중"),
-    provocation: Optional[str] = Form(
-        None, description="교사가 아이들에게 던지는 질문 (예: 이 원단이 살아 있다면?). 아이 시점 단계에 전달"),
+    photos: list[UploadFile] = File(default=[], description="1. 사진 등록: 소재 사진 0~5장. 첫 장이 대표 사진, 이미지 참조는 앞 3장"),
+    name: str = Form(..., description="소재 이름 (예: 종이관)"),
+    original_use: str = Form(..., description="기존 쓰임 (예: 원단을 감는 데 사용했어요)"),
+    material_type: list[MaterialKind] = Form(..., description="재질 (복수 선택 가능)"),
+    shape: list[ShapeKind] = Form(..., description="형태 (복수 선택 가능)"),
+    size: str = Form(..., description="크기 및 두께 (예: 지름 약 8cm, 길이 30~60cm, 두께 약 3mm)"),
+    color: str = Form(..., description="색상 (예: 갈색)"),
+    properties: list[PropertyKind] = Form(..., description="물성 및 특징 (복수 선택 가능)"),
+    interest: str = Form(..., description="알아보고 싶은 활용 (예: 유아 놀이 프로그램). 조합 장면의 인원·규모에 반영"),
+    constraints: str = Form(..., description="기타 특이사항 및 제약 (예: 자르면 가루가 날림). 쉼표로 여러 개, 어기는 활동은 제외. 없으면 '없음'"),
+    style: Literal["clay", "clay_real", "sketch"] = Form(pipeline.IMAGE_STYLE, description="(고급) 그림체. 기본 clay_real"),
+    creativity: Literal["safe", "balanced", "wild"] = Form("balanced", description="(고급) safe: 빠름 / balanced: 아이 시점 4명(기본) / wild: 6명 + 놀라움 가중"),
+    provocation: Optional[str] = Form(None, description="(고급) 교사가 아이들에게 던지는 질문 (예: 이 원단이 살아 있다면?)"),
 ):
-    """**소재 입력 → 놀이 장면 이미지 3장(탐색·변형·조합)을 한 번에.**
+    """**생성: 소재 입력 → 놀이 장면 이미지 3장(탐색·변형·조합).**
 
-    내부 흐름: 텍스트 모델(분석 → 자동 확인 → 아이디어 발산 → 채점 → 브리프) → 이미지 모델(렌더링 → 검수).
-    사진은 선택이다. 없으면 이름·생김새 설명만으로 그린다.
-    `creativity`가 safe가 아니면, 아이디어 발산 전에 '아이 시점 발산' 단계에서 서로 다른 기질의 아이들이
-    소재를 처음 만나는 장면을 상상하고, 그 관찰에서 출발한 아이디어와 '놀라움' 점수를 선택에 반영한다.
-    3~5분 걸린다. 결과 이미지와 전체 로그(result.json)는 `outputs/<실행시각>/`에 저장되고,
-    응답의 `image_url`을 브라우저에서 열면 바로 볼 수 있다."""
+    입력은 소재 입력 화면과 같다 (사진 등록 + 소재 이름·기존 쓰임·재질·형태·크기 및 두께·색상·물성 및 특징·
+    알아보고 싶은 활용·기타 특이사항 및 제약). 재질·형태·물성은 같은 키를 여러 번 보내 복수 선택한다.
+    내부 흐름: 텍스트 모델(분석 → 아이 시점 → 아이디어 발산 → 채점 → 브리프) → 이미지 모델(렌더링 → 검수). 3~5분.
+    결과는 `outputs/<run_id>/`에 저장되고, 응답의 `run_id`로 다시 만들기를 요청한다."""
     data = await read_photos([p for p in photos if p.filename])  # Swagger에서 빈 파일 칸이 넘어오는 경우 제외
-    user = UserMaterialInput(name=name, description=description, quantity=quantity, size=size,
-                             material_type=material_type, industry=industry, memo=memo,
-                             constraints=constraints, interest=interest)
-    if not data and not (name or description):
-        raise HTTPException(400, "사진이 없으면 name이나 description 중 하나는 입력해야 합니다.")
+    user = UserMaterialInput(name=name, original_use=original_use, material_type=list(material_type),
+                             shape=list(shape), size=size, color=color, properties=list(properties),
+                             interest=interest, constraints=None if constraints.strip() in ("", "없음") else constraints)
     return await run_and_save(request, data, user, creativity, provocation, style)
 
 
@@ -193,9 +188,9 @@ def load_run(run_id: str) -> tuple[Path, dict, list[bytes]]:
     return src, prev, data
 
 
-@app.post("/regenerate/{run_id}", tags=["결과 테스트"])
+@app.post("/regenerate/{run_id}", tags=["생성"])
 async def regenerate(request: Request, run_id: str):
-    """**같은 입력으로 다시 만들기.** 이전 실행(`run_id`)에 저장된 입력값·사진으로 모델 전체(분석 → … → 렌더링 → 검수)를
+    """**재생성(전체): 같은 입력으로 장면 3장을 모두 다시 만들기.** 이전 실행(`run_id`)에 저장된 입력값·사진으로 모델 전체(분석 → … → 렌더링 → 검수)를
     처음부터 다시 돌린다. 결과는 매번 새로 생성되며(캐시 없음), 새 `run_id` 폴더에 저장된다. 원래 결과는 그대로 남는다."""
     _, prev, data = load_run(run_id)
     user = UserMaterialInput(**prev.get("input", {}))
@@ -203,9 +198,9 @@ async def regenerate(request: Request, run_id: str):
                               prev.get("style", pipeline.IMAGE_STYLE), regenerated_from=run_id)
 
 
-@app.post("/regenerate/{run_id}/{play_type}", tags=["결과 테스트"])
+@app.post("/regenerate/{run_id}/{play_type}", tags=["생성"])
 async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐색", "변형", "조합"]):
-    """**한 유형만 다시 만들기.** 이전 실행(`run_id`)에서 `play_type`(탐색·변형·조합) 장면 하나만 새로 만들고,
+    """**재생성(유형별): 탐색·변형·조합 중 한 장면만 다시 만들기.** 이전 실행(`run_id`)에서 `play_type`(탐색·변형·조합) 장면 하나만 새로 만들고,
     나머지 두 장면은 그대로 둔다. 이전 실행의 확인된 소재 정보를 다시 써서 ① 분석은 건너뛰고,
     아이 시점 → 발산 → 채점을 새로 돌린 뒤 그 유형만 렌더링·검수한다.
     새 장면은 남겨 둔 두 장면과 감각 채널이 겹치지 않고, 이전과 같은 제목은 고르지 않는다.
@@ -232,7 +227,7 @@ async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐�
                     kept=(src, kept))
 
 
-@app.post("/analyze", response_model=MaterialAnalysis)
+@app.post("/analyze", response_model=MaterialAnalysis, tags=["단계별 (백엔드 연동용)"])
 async def analyze(photos: list[UploadFile] = File(...), user_input: str = Form("{}")):
     """① 사진 1~5장 + 사용자 입력(JSON 문자열) → 세 그룹 분석 결과(AI 초안).
     백엔드는 이 응답을 'AI 초안'으로 그대로 저장하고, 사용자 수정본은 별도로 저장한다."""
@@ -240,7 +235,7 @@ async def analyze(photos: list[UploadFile] = File(...), user_input: str = Form("
     return pipeline.analyze_material(data, UserMaterialInput(**json.loads(user_input)))
 
 
-@app.post("/scenes")
+@app.post("/scenes", tags=["단계별 (백엔드 연동용)"])
 async def scenes(photos: list[UploadFile] = File(...), confirmed: str = Form(...)):
     """③~⑦ 사용자가 확인한 소재(JSON) + 같은 소재 사진 → 유형별 장면 3개."""
     material = ConfirmedMaterial(**json.loads(confirmed))
@@ -267,7 +262,7 @@ async def scenes(photos: list[UploadFile] = File(...), confirmed: str = Form(...
     }
 
 
-@app.post("/cases/extract", response_model=CaseCard)
+@app.post("/cases/extract", response_model=CaseCard, tags=["단계별 (백엔드 연동용)"])
 async def extract(case_id: str = Form(...), record_text: str = Form(None),
                   team_note: str = Form(None), photos: list[UploadFile] = File(default=[])):
     """⓪ 관리자용: 사례 자료 → CaseCard 초안. 팀 검수 후 data/case_cards.json(또는 DB)에 저장."""
