@@ -2,7 +2,7 @@
 
 python run_tests.py                         # 전부, 사진 포함, balanced
 python run_tests.py 01                      # 이름에 01이 들어간 소재만
-python run_tests.py --no-photo              # 사진 없이 material.json 텍스트만
+python run_tests.py --no-photo              # 사진 없이 material.json 입력값만
 python run_tests.py --creativity wild       # safe | balanced | wild
 python run_tests.py --provocation "이게 살아 있다면?"
 python run_tests.py --style sketch
@@ -38,7 +38,7 @@ summary = json.loads(summary_path.read_text(encoding="utf-8")) if summary_path.e
 
 for d in dirs:
     info = json.loads((d / "material.json").read_text(encoding="utf-8"))
-    form = {k: v for k, v in info.items() if v}
+    form = {k: v for k, v in info.items() if v}  # 재질·형태·물성은 리스트 → 같은 키로 여러 번 전송
     form["creativity"] = args.creativity
     if args.provocation:
         form["provocation"] = args.provocation

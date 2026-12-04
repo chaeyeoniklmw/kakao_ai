@@ -1,0 +1,121 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<!-- README 플로우차트 원본. 수정한 뒤 #arch, #pipeline, #regen 요소를 Playwright(deviceScaleFactor 2)로 캡처해 architecture.png, pipeline.png, regenerate.png로 저장한다. --><style>
+:root{--ink:#1f2328;--muted:#59636e;--line:#d0d7de;--bg:#ffffff;--soft:#f6f8fa;
+--text:#0969da;--textbg:#ddf4ff;--img:#8250df;--imgbg:#fbefff;--code:#1a7f37;--codebg:#dafbe1;--io:#9a6700;--iobg:#fff8c5;--red:#cf222e}
+*{box-sizing:border-box}body{margin:0;background:#e9ecef;font-family:"Apple SD Gothic Neo","Noto Sans CJK KR","Noto Sans KR",sans-serif;color:var(--ink)}
+.fig{width:1280px;background:var(--bg);padding:36px 40px 32px;margin:0 0 40px}
+h1{font-size:24px;margin:0 0 4px}.sub{color:var(--muted);font-size:14px;margin:0 0 24px}
+.box{border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--soft);font-size:13px;line-height:1.45}
+.box b{font-size:14.5px;display:block;margin-bottom:3px}
+.t{border-color:var(--text);background:var(--textbg)}.i{border-color:var(--img);background:var(--imgbg)}
+.c{border-color:var(--code);background:var(--codebg)}.o{border-color:var(--io);background:var(--iobg)}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:999px;background:#fff;border:1px solid var(--line);margin:2px 3px 0 0;color:var(--muted)}
+.mono{font-family:ui-monospace,Menlo,monospace;font-size:12px;overflow-wrap:anywhere}
+.legend{display:flex;gap:18px;font-size:12.5px;color:var(--muted);margin-top:22px;flex-wrap:wrap}
+.legend span{display:inline-flex;align-items:center;gap:6px}.sw{width:14px;height:14px;border-radius:4px;border:1.5px solid}
+.row{display:flex;align-items:stretch;gap:0}
+.arr{display:flex;align-items:center;justify-content:center;width:34px;color:var(--muted);font-size:20px;flex:none}
+.varr{text-align:center;color:var(--muted);font-size:20px;line-height:1;margin:6px 0}
+.lane{border:1.5px dashed var(--line);border-radius:14px;padding:14px;position:relative}
+.lane>.lt{position:absolute;top:-10px;left:14px;background:#fff;padding:0 8px;font-size:12.5px;font-weight:700;color:var(--muted)}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{border:1px solid var(--line);padding:9px 8px;text-align:center}
+th{background:var(--soft);font-weight:700}td.l{text-align:left}
+.run{background:var(--textbg);color:var(--text);font-weight:700}.runi{background:var(--imgbg);color:var(--img);font-weight:700}
+.reuse{background:#f6f8fa;color:#8c959f}
+</style></head><body>
+
+<!-- 1. 시스템 구성 -->
+<div class="fig" id="arch">
+<h1>시스템 구성</h1><p class="sub">자원도감 AI 서버 · FastAPI 두 개(생성 / 모니터) · 모델은 모두 BAZE 게이트웨이를 거쳐 호출</p>
+<div class="row">
+  <div style="width:230px;display:flex;flex-direction:column;gap:12px">
+    <div class="box o"><b>클라이언트</b>소재 입력 화면 (프론트)<br>Spring Boot 백엔드<br>테스트 화면 <span class="mono">/</span> · Swagger <span class="mono">/docs</span></div>
+    <div class="box o"><b>입력</b>사진 0~5장 + 입력폼 9개 항목<br><span class="mono">multipart/form-data</span></div>
+  </div>
+  <div class="arr">→</div>
+  <div class="lane" style="flex:1"><span class="lt">app.py · FastAPI :8000</span>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <div class="box c"><b>업로드 정규화</b>EXIF 방향 보정 → 긴 변 2000px → JPEG<br>HEIC 지원 <span class="mono">pillow-heif</span></div>
+      <div class="box c"><b>입력 검증</b>9개 항목 필수 · 재질/형태/물성은<br>화면 선택지만 허용 (그 외 422)</div>
+      <div class="box"><b>생성</b><span class="mono">POST /generate</span></div>
+      <div class="box"><b>재생성 · 다시 그리기</b><span class="mono">/regenerate/{run_id}[/{유형}]</span><br><span class="mono">/rerender/{run_id}[/{유형}]</span></div>
+    </div>
+    <div class="varr">↓ <span style="font-size:12px">스레드 풀에서 실행 (다른 요청을 막지 않음)</span></div>
+    <div class="box c"><b>pipeline.py</b>① 분석 → ②.5 아이 시점 → ③ 발산 → ④ 채점 → 선택 → ⑤ 브리프 → ⑥ 렌더링 → ⑦ 검수<br>
+      <span class="tag">prompts/*.md</span><span class="tag">prompts/styles/*.txt</span><span class="tag">schemas.py (구조화 출력)</span><span class="tag">data/case_cards.json (사례 DB)</span></div>
+  </div>
+  <div class="arr">→</div>
+  <div style="width:250px;display:flex;flex-direction:column;gap:12px">
+    <div class="lane" style="padding-top:18px"><span class="lt">BAZE 게이트웨이</span>
+      <div class="box t" style="margin-bottom:10px"><b>텍스트</b><span class="mono">gemini-3.8-flash</span><br><span class="mono">/gemini/v1beta/models/<br>{model}:generateContent</span><br>①②.5③④⑤⑦</div>
+      <div class="box i"><b>이미지</b><span class="mono">gemini-nano-banana-2.1</span><br><span class="mono">/images/generate/</span> · 1K · 4:3<br>⑥</div>
+    </div>
+  </div>
+</div>
+<div class="varr">↓</div>
+<div class="row">
+  <div class="box o" style="flex:1"><b>outputs/&lt;run_id&gt;/</b>input_N.jpg · 탐색.png · 변형.png · 조합.png · <span class="mono">result.json</span> (입력, 분석, 아이 시점, 후보 12개, 점수, 선택 장면, 이미지 프롬프트, 검수, 단계별 시간)</div>
+  <div class="arr">→</div>
+  <div class="box" style="width:380px"><b>monitor/app.py · FastAPI :8001</b>outputs/ 읽기 전용 · 15초마다 갱신<br>소요 시간 · 단계별 평균 · 소재별 최신 결과</div>
+</div>
+<div class="legend"><span><i class="sw" style="border-color:var(--io);background:var(--iobg)"></i>입출력</span><span><i class="sw" style="border-color:var(--code);background:var(--codebg)"></i>코드</span><span><i class="sw" style="border-color:var(--text);background:var(--textbg)"></i>텍스트 모델</span><span><i class="sw" style="border-color:var(--img);background:var(--imgbg)"></i>이미지 모델</span></div>
+</div>
+
+<!-- 2. 생성 파이프라인 -->
+<div class="fig" id="pipeline">
+<h1>생성 파이프라인 <span class="mono" style="font-size:16px;color:var(--muted)">POST /generate</span></h1>
+<p class="sub">텍스트 단계가 모두 끝난 뒤 유형 3개를 병렬로 렌더링한다 · 시간은 기본 설정(balanced, thinking high)에서 실측한 범위 · 전체 약 4~5분</p>
+<div class="row">
+  <div class="box o" style="width:190px"><b>입력</b>사진 0~5장 (정규화 JPEG)<br>소재 이름 · 기존 쓰임 · 재질 · 형태 · 크기 및 두께 · 색상 · 물성 및 특징 · 알아보고 싶은 활용 · 기타 특이사항 및 제약</div>
+  <div class="arr">→</div>
+  <div class="box t" style="flex:1"><b>① 분석</b>사진 + 입력 → 놀이 가능 성질 3그룹<br>사용자 입력 / AI 추정(confidence) / 확인 불가<br><span class="tag">01_analyze.md</span><span class="tag">thinking low</span><span class="tag">약 12초</span></div>
+  <div class="arr">→</div>
+  <div class="box c" style="flex:1"><b>② 자동 확인</b><span class="mono">auto_confirm()</span><br>사용자 입력 전부 + AI 추정 중 low가 아닌 것 → 확인된 소재<br><span class="tag">코드</span><span class="tag">0초</span></div>
+  <div class="arr">→</div>
+  <div class="box t" style="flex:1"><b>②.5 아이 시점</b>기질이 다른 아이 4명이 소재를 처음 만나는 관찰 기록 (말·첫 행동·논리)<br><span class="tag">02_child_voices.md</span><span class="tag">high</span><span class="tag">약 30~50초</span></div>
+</div>
+<div class="varr">↓</div>
+<div class="row">
+  <div class="box t" style="flex:1.2"><b>③ 발산</b>유형별 4개, 총 12개 후보<br>감각 채널 · 원래 쓰임 → 새 쓰임 · 장면 묘사<br><span class="tag">03_ideate.md</span><span class="tag">사례 DB</span><span class="tag">high</span><span class="tag">약 95~150초</span></div>
+  <div class="arr">→</div>
+  <div class="box t" style="flex:1.2"><b>④ 블라인드 채점</b>12개 후보를 루브릭으로 채점 (출처 꼬리표 제거)<br>소재특이성·상상력·놀라움·개방성·유형적합·시각화·주의사항<br><span class="tag">04_select.md</span><span class="tag">high</span><span class="tag">약 70~110초</span></div>
+  <div class="arr">→</div>
+  <div class="box c" style="flex:1"><b>선택</b><span class="mono">pick_best()</span><br>합계 점수로 유형별 1개 · 세 장면의 감각 채널이 서로 다르게 · 12점 미만은 "적합한 장면 없음"<br><span class="tag">FORCE_CHANNELS (기본 없음)</span></div>
+</div>
+<div class="varr">↓ 탐색 · 변형 · 조합 3개 병렬</div>
+<div class="lane"><span class="lt">유형마다 (ThreadPool × 3)</span>
+<div class="row">
+  <div class="box t" style="flex:1"><b>⑤ 브리프</b>장면을 영문 이미지 지시로 (소재 생김새 · 장면 · 구도 · 한글 캡션)<br><span class="tag">05_brief.md</span><span class="tag">low</span><span class="tag">약 6초</span></div>
+  <div class="arr">→</div>
+  <div class="box i" style="flex:1"><b>⑥ 렌더링</b>고정 템플릿 + 그림체 + 소재 사진(최대 3장) 참조<br><span class="tag">06_render_template.txt</span><span class="tag">styles/clay_real</span><span class="tag">약 25~30초</span></div>
+  <div class="arr">→</div>
+  <div class="box t" style="flex:1"><b>⑦ 검수</b>원본 사진과 비교, 7항목 (소재 일치 · 장면 · 쓰임 전환 · 제약 · 안전 · 인물 · 글자 없음)<br><span class="tag">07_verify.md</span><span class="tag">low</span><span class="tag">약 7초</span></div>
+  <div class="arr">→</div>
+  <div class="box o" style="width:170px"><b>장면 1장</b>통과하면 저장<br><span style="color:var(--red)">실패 → fix_hint를 ⑤로 넘겨 다시 (최대 2회)</span></div>
+</div></div>
+<div class="varr">↓</div>
+<div class="box o"><b>출력</b>장면 3장 (유형 · 채널 · 제목 · 쓰임 전환 · 아이의 말 · 캡션 · 이미지 URL · 검수 결과) + <span class="mono">run_id</span> · 전체 로그 <span class="mono">outputs/&lt;run_id&gt;/result.json</span></div>
+<div class="legend"><span><i class="sw" style="border-color:var(--io);background:var(--iobg)"></i>입출력</span><span><i class="sw" style="border-color:var(--code);background:var(--codebg)"></i>코드 (모델 호출 없음)</span><span><i class="sw" style="border-color:var(--text);background:var(--textbg)"></i>텍스트 모델 gemini-3.8-flash</span><span><i class="sw" style="border-color:var(--img);background:var(--imgbg)"></i>이미지 모델 gemini-nano-banana-2.1</span></div>
+</div>
+
+<!-- 3. 재생성 -->
+<div class="fig" id="regen">
+<h1>생성 · 재생성 API — 다시 도는 단계</h1>
+<p class="sub">재생성은 이전 실행의 <span class="mono">result.json</span>에 저장된 중간 결과를 다시 써서 필요한 단계만 돌린다 · 결과는 항상 새 <span class="mono">run_id</span> 폴더에 저장, 원래 결과는 남는다</p>
+<table>
+<tr><th style="width:250px">요청</th><th>① 분석</th><th>②.5 아이 시점</th><th>③ 발산</th><th>④ 채점</th><th>선택</th><th>⑤ 브리프 · ⑥ 렌더링 · ⑦ 검수</th><th style="width:90px">실측</th></tr>
+<tr><td class="l"><b>생성</b><br><span class="mono">POST /generate</span></td><td class="run">실행</td><td class="run">실행</td><td class="run">실행</td><td class="run">실행</td><td class="run">실행</td><td class="runi">3장</td><td>4~5분</td></tr>
+<tr><td class="l"><b>재생성 · 전체</b> (새 아이디어)<br><span class="mono">POST /regenerate/{run_id}</span></td><td class="reuse">저장값</td><td class="run">실행</td><td class="run">실행</td><td class="run">실행</td><td class="run">실행</td><td class="runi">3장</td><td>약 4분</td></tr>
+<tr><td class="l"><b>재생성 · 유형별</b> (다른 아이디어)<br><span class="mono">POST /regenerate/{run_id}/{유형}</span></td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">저장된 후보</td><td class="reuse">저장된 점수</td><td class="run">다음 순위</td><td class="runi">1장</td><td>31~62초</td></tr>
+<tr><td class="l"><b>그림만 다시 · 전체</b><br><span class="mono">POST /rerender/{run_id}</span></td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">같은 장면</td><td class="runi">3장</td><td>약 1~2분</td></tr>
+<tr><td class="l"><b>그림만 다시 · 유형별</b><br><span class="mono">POST /rerender/{run_id}/{유형}</span></td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">저장값</td><td class="reuse">같은 장면</td><td class="runi">1장</td><td>35초</td></tr>
+</table>
+<div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-top:18px">
+  <div class="box"><b>유형별 재생성의 후보 고르기</b>남은 두 장면과 감각 채널이 겹치지 않고, 같은 실행 줄기에서 이미 쓴 제목(<span class="mono">used_titles</span>)은 제외. 후보가 다 떨어지면 ②.5~④를 새로 돌린다.</div>
+  <div class="box"><b>유지되는 장면</b>나머지 두 장면은 이미지를 복사해 그대로 둔다. 응답의 해당 장면에 <span class="mono">kept_from</span>(원래 run_id)이 붙는다.</div>
+  <div class="box"><b>어떤 경로를 탔는지</b>응답의 <span class="mono">mode</span>: <span class="mono">full</span> · <span class="mono">new_ideas</span> · <span class="mono">next_candidate</span> · <span class="mono">rerender</span><br><span class="mono">regenerated_from</span>, <span class="mono">regenerated_types</span></div>
+</div>
+<div class="legend"><span><i class="sw" style="border-color:var(--text);background:var(--textbg)"></i>새로 실행 (모델 호출 · 선택은 코드)</span><span><i class="sw" style="border-color:var(--img);background:var(--imgbg)"></i>이미지 생성 + 검수</span><span><i class="sw" style="border-color:var(--line);background:#f6f8fa"></i>이전 실행 결과 재사용 (모델 호출 없음)</span></div>
+</div>
+</body></html>

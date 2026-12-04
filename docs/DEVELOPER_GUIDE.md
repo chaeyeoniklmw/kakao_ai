@@ -1,7 +1,7 @@
 # 자원도감 AI 개발자 가이드
 
 > 대상: 이 AI 서버를 실행·수정·배포하거나 Spring Boot 백엔드와 연결하는 개발자
-> 결과를 테스트만 하는 사람은 [사용자 가이드](USER_GUIDE.md)를, 단계별 프롬프트 입력 원칙은 [README](../README.md)를 보세요.
+> 결과를 테스트만 하는 사람은 [사용자 가이드](USER_GUIDE.md)를, 단계별 프롬프트 입력 원칙은 [프롬프트 설계](PROMPT_DESIGN.md)를 보세요. 전체 흐름 플로우차트는 [README](../README.md)에 있습니다.
 
 ---
 
@@ -9,24 +9,9 @@
 
 FastAPI 서버 하나가 **텍스트 모델(Gemini Flash) → 이미지 모델(Nano Banana)** 순서의 다단계 파이프라인을 실행합니다. 모든 모델 호출은 **BAZE API Gateway**를 거칩니다.
 
-```
-                         ┌──────────────────────── FastAPI (app.py) ─────────────────────────┐
- Spring Boot / 웹 화면 ──▶│ POST /generate                                                     │
-   multipart/form-data   │   └─ run_in_threadpool(pipeline.generate_from_input)               │
-                         │        ① analyze_material      ── Flash (사진 있으면 이미지 입력)   │
-                         │        ② auto_confirm           ── 코드                              │
-                         │        ②.5 imagine_children     ── Flash (creativity≠safe)         │──▶ BAZE /gemini/v1beta/...
-                         │        ③ ideate                 ── Flash                             │
-                         │        ④ score → pick_best      ── Flash + 코드                      │
-                         │        ┌ 유형 3개 병렬 (ThreadPoolExecutor) ───────────────┐          │
-                         │        │ ⑤ write_brief  ── Flash                           │          │
-                         │        │ ⑥ render       ── Nano Banana  ─────────────────────────────▶ BAZE /images/generate/
-                         │        │ ⑦ verify       ── Flash  (fail → ⑤ 재시도, 최대 2회) │          │
-                         │        └──────────────────────────────────────────────────┘          │
-                         │   └─ outputs/<run_id>/ 에 이미지 + result.json 저장                    │
-                         │   └─ JSON 응답 (image_url은 /outputs 정적 경로)                        │
-                         └────────────────────────────────────────────────────────────────────┘
-```
+![시스템 구성](images/architecture.png)
+
+![생성 파이프라인](images/pipeline.png)
 
 | 구분 | 내용 |
 |---|---|
@@ -34,7 +19,7 @@ FastAPI 서버 하나가 **텍스트 모델(Gemini Flash) → 이미지 모델(N
 | 텍스트 모델 | `TEXT_MODEL` (기본 `gemini-3.8-flash`), 구조화 출력(JSON Schema) |
 | 이미지 모델 | `IMAGE_MODEL` (기본 `gemini-nano-banana-2.1`) |
 | 게이트웨이 | BAZE (`https://factchat-cloud.mindlogic.ai/v1/gateway`) |
-| 상태 저장 | 없음 (요청 단위로 독립). 결과만 `outputs/`에 파일로 저장 |
+| 상태 저장 | DB 없음. 실행마다 `outputs/<run_id>/`에 이미지 + `result.json` 저장, 재생성은 이 파일을 다시 읽음 |
 | 사례 DB | `data/case_cards.json` (운영 시 MySQL JSON 컬럼 예정) |
 
 ---
@@ -42,8 +27,8 @@ FastAPI 서버 하나가 **텍스트 모델(Gemini Flash) → 이미지 모델(N
 ## 2. 저장소 구조
 
 ```
-jawon-ai/
-├── app.py                    # FastAPI 엔드포인트, 결과 저장, 정적 파일 서빙
+kakao_ai/
+├── app.py                    # FastAPI 엔드포인트, 입력 검증·사진 정규화, 결과 저장, 정적 파일 서빙
 ├── pipeline.py               # 단계별 모델 호출 함수 + 전체 흐름 + 설정 상수
 ├── schemas.py                # 단계별 입출력 Pydantic 모델 (= Gemini response_schema)
 ├── prompts/                  # 단계별 시스템 프롬프트 (코드와 분리, 수정 빈도 가장 높음)
@@ -62,7 +47,8 @@ jawon-ai/
 ├── test_materials/           # 테스트 소재 세트 (photo.jpg + material.json)
 ├── run_tests.py              # test_materials → /generate 일괄 실행
 ├── check_baze.py             # 게이트웨이 연결 확인
-├── docs/                     # 사용자·개발자 가이드
+├── monitor/                  # 생성 모니터 (별도 서버 :8001, outputs/ 읽기 전용)
+├── docs/                     # 사용자·개발자 가이드, 프롬프트 설계, 플로우차트(images/)
 ├── requirements.txt
 ├── .env.example              # 환경변수 템플릿 (실제 키는 .env, Git 제외)
 └── outputs/                  # 생성 결과 (Git 제외)
@@ -100,6 +86,8 @@ cp .env.example .env
 | `IMAGE_SIZE` | `1K` | `1K` / `2K` / `4K` |
 | `IMAGE_ASPECT` | `4:3` | 이미지 비율 |
 | `IMAGE_STYLE` | `clay_real` | 기본 그림체 (`prompts/styles/<이름>.txt`). 요청의 `style`이 우선 |
+| `THINKING_VOICES` · `THINKING_IDEATE` · `THINKING_SCORE` | `high` | ②.5 · ③ · ④ 추론 수준 (`low`·`medium`·`high`). `THINKING_SCORE=low`면 채점 68~112초 → 16~23초 (검토 중) |
+| `FORCE_CHANNELS` | 없음 | 유형별 감각 채널 고정. 예) `조합:빛`. ③에 고정 규칙을 넣고 선택도 그 채널 후보로 제한 |
 
 `.env`는 `python-dotenv`가 자동으로 읽습니다. 값에 쉘 명령 같은 잘못된 줄이 있으면 `could not parse statement` 경고가 납니다.
 
@@ -123,34 +111,48 @@ cp .env.example .env
 | `http://localhost:8000/docs` | Swagger UI (파일 업로드 포함 테스트 가능) |
 | `http://localhost:8000/outputs/<run_id>/…` | 생성 결과 정적 파일 |
 
+생성 모니터(별도 서버)는 `outputs/`를 읽기만 합니다.
+
+```bash
+.venv/bin/uvicorn monitor.app:app --port 8001
+```
+
 ---
 
 ## 4. API 명세
 
 ### 4.1 `POST /generate` — 원스텝 (입력 → 이미지 3장)
 
-사용자 확인 단계를 코드(`auto_confirm`)로 대신해, 한 번의 요청으로 끝까지 실행합니다. **동기 요청이며 3~7분 걸립니다.** 클라이언트 타임아웃을 10분 이상으로 잡으세요.
+사용자 확인 단계를 코드(`auto_confirm`)로 대신해, 한 번의 요청으로 끝까지 실행합니다. 모델 호출은 스레드 풀에서 실행되어 다른 요청을 막지 않습니다. **동기 요청이며 4~5분 걸립니다.** 클라이언트 타임아웃을 10분 이상으로 잡으세요.
 
 **요청** `multipart/form-data`
 
 | 필드 | 타입 | 필수 | 설명 |
 |---|---|---|---|
-| `photos` | file[] | 선택 (0~5) | `image/jpeg·png·webp·heic·heif`. 첫 장이 대표, 렌더링 참조는 앞 3장. 요청 본문 25MB 제한 → 긴 변 2000px 이하 권장 |
-| `name` | string | 조건부 | 사진이 없으면 `name`·`description` 중 하나 필수 |
-| `description` | string | 조건부 | 생김새(색·모양·질감·두께). 사진이 없을 때 이미지의 유일한 근거 |
-| `quantity`, `size`, `material_type`, `industry`, `memo` | string | 선택 | |
-| `constraints` | string | 선택 | 알려진 제약, 쉼표·줄바꿈·`;`·`/`로 구분. 어기는 후보는 선택에서 제외, 검수 항목 `constraint_respected` |
-| `interest` | string | 선택 | 알아보고 싶은 활용. ③에서 조합 장면의 인원·규모에 반영 |
+| `photos` | file[] | 선택 (0~5) | `image/jpeg·png·webp·heic·heif`. 서버가 EXIF 방향 보정 → 긴 변 2000px → JPEG로 정규화. 첫 장이 대표, 렌더링 참조는 앞 3장. 읽을 수 없는 파일은 400 |
+| `name` | string | 필수 | 소재 이름 |
+| `original_use` | string | 필수 | 기존 쓰임 |
+| `material_type` | enum[] | 필수 | 재질 (복수, 같은 키 반복): 종이·판지, 플라스틱, 섬유·원단, 목재, 금속, 고무, 유리, 스펀지·폼, 복합소재, 기타, 모름 |
+| `shape` | enum[] | 필수 | 형태 (복수): 판·판재형, 시트·원단형, 원통·관형, 블록형, 조각형, 실·끈형, 비정형, 기타, 모름 |
+| `size` | string | 필수 | 크기 및 두께 |
+| `color` | string | 필수 | 색상 |
+| `properties` | enum[] | 필수 | 물성 및 특징 (복수): 잘 휘어져요, 잘 늘어나요, 단단해요, 부드러워요, 가벼워요, 속이 비어있어요, 서로 끼울 수 있어요, 쌓을 수 있어요, 빛이 통과해요, 거칠거칠해요, 기타, 모름 |
+| `interest` | string | 필수 | 알아보고 싶은 활용. ③에서 조합 장면의 인원·규모에 반영 |
+| `constraints` | string | 필수 | 기타 특이사항 및 제약 (없으면 `없음`). 쉼표·줄바꿈·`;`·`/`로 구분. 어기는 후보는 선택에서 제외, 검수 항목 `constraint_respected` |
 | `style` | `clay_real`·`clay`·`sketch` | 선택 (기본 `IMAGE_STYLE` = `clay_real`) | 그림체 프리셋 |
 | `creativity` | `safe`·`balanced`·`wild` | 선택 (기본 `balanced`) | [6장](#6-창의성-설계) |
 | `provocation` | string | 선택 | 교사의 질문. ②.5 단계에 전달 |
 
+"모름"은 분석 단계에서 사진으로 추정하고(사용자 입력으로 넣지 않음), "기타"는 무시합니다. 고른 물성은 `user_provided`로 들어갑니다 (`prompts/01_analyze.md`).
+
 ```bash
 curl -s -m 900 \
   -F "photos=@test_materials/03_zipper_scraps/photo.jpg;type=image/jpeg" \
-  --form-string "name=봉제 지퍼 자투리" \
-  --form-string "description=남색·코랄·겨자색 테이프에 금속 이빨, 슬라이더로 열고 닫힘" \
-  --form-string "creativity=wild" \
+  --form-string "name=봉제 지퍼 자투리" --form-string "original_use=의류 생산 후 남은 지퍼예요" \
+  -F "material_type=섬유·원단" -F "material_type=금속" -F "shape=실·끈형" \
+  --form-string "size=길이 20~50cm, 폭 약 3cm" --form-string "color=남색, 코랄, 겨자색" \
+  -F "properties=잘 휘어져요" -F "properties=서로 끼울 수 있어요" \
+  --form-string "interest=초등 돌봄교실 프로그램" --form-string "constraints=슬라이더 등 작은 금속 부품이 있음" \
   http://127.0.0.1:8000/generate
 ```
 
@@ -158,7 +160,10 @@ curl -s -m 900 \
 
 ```json
 {
-  "run_id": "20261124-173134",
+  "run_id": "20261124-173134-a1b2",
+  "regenerated_from": null,
+  "regenerated_types": null,
+  "mode": null,
   "seconds": 321,
   "photos": 1,
   "creativity": "balanced",
@@ -190,27 +195,47 @@ curl -s -m 900 \
 | `scenes[].use_shift` | "원래 쓰임 → 새 쓰임" 한 줄 (화면 노출용) |
 | `scenes[].channel` | 감각 채널. 세 장면은 항상 서로 다름 |
 | `scenes[].child_says` | 아이 시점(②.5)에서 출발한 장면만 값이 있음 |
-| `scenes[].verified` | ⑦ 검수 5개 항목 전부 통과 여부 (코드가 재계산) |
+| `scenes[].verified` | ⑦ 검수 7개 항목 전부 통과 여부 (코드가 재계산) |
+| `scenes[].kept_from` | 재생성에서 그대로 둔 장면이면 원래 `run_id` |
 | `scenes[].attempts` | 렌더링 시도 횟수 (1~3) |
 
 **오류**
 
 | 코드 | 원인 |
 |---|---|
-| 400 | 지원하지 않는 이미지 형식 / 사진·이름·설명이 모두 없음 |
-| 422 | `creativity` 값 오류 등 폼 검증 실패 (FastAPI 기본) |
+| 400 | 지원하지 않거나 읽을 수 없는 이미지 |
+| 404 | 재생성: 없는 `run_id` |
+| 409 | 재생성: 저장된 소재 정보·아이디어가 없는 예전 기록 |
+| 422 | 필수 항목 누락, 선택지 밖의 재질·형태·물성, 잘못된 유형 등 폼 검증 실패 |
 | 502 | 파이프라인 내부 예외. `detail`에 `ExceptionType: message` (예: `ServerError: 504 Gateway Time-out`, `RuntimeError: BAZE 이미지 생성 실패 403`) |
 
-### 4.2 `POST /analyze` — ① 단계만
+### 4.2 재생성 · 그림만 다시 그리기
+
+![생성 · 재생성 API](images/regenerate.png)
+
+| 요청 | 다시 도는 단계 | 실측 |
+|---|---|---|
+| `POST /regenerate/{run_id}` | ②.5~⑦ (① 분석은 `confirmed_material` 재사용). 저장값이 없는 예전 기록은 ①부터 | 약 4분 |
+| `POST /regenerate/{run_id}/{play_type}` | ⑤~⑦. 저장된 `ideas`·`scores`에서 그 유형의 다음 순위 후보 선택, 다 쓰면 ②.5~④부터 | 31~62초 |
+| `POST /rerender/{run_id}` | ⑤~⑦. 세 장면의 아이디어 그대로 | 약 1~2분 |
+| `POST /rerender/{run_id}/{play_type}` | ⑤~⑦. 한 장면만 | 35초 |
+
+요청 본문은 없습니다. 입력·사진·설정은 이전 실행의 `result.json`과 `input_N.jpg`에서 읽고, 결과는 새 `run_id`에 저장합니다. 응답 형식은 `/generate`와 같고 `regenerated_from`, `regenerated_types`, `mode`(`full`·`new_ideas`·`next_candidate`·`rerender`)가 채워집니다.
+
+- 유형별 재생성의 새 장면은 남은 두 장면과 감각 채널이 겹치지 않고, `used_titles`(실행 줄기에서 유형별로 이미 쓴 제목)에 있는 후보는 고르지 않습니다.
+- 그대로 둔 장면은 이미지를 새 폴더로 복사하고 `kept_from`을 붙입니다.
+- 구현: `app.py`의 `regenerate`, `regenerate_one`, `rerender_run` / `pipeline.py`의 `regenerate_types(saved=…)`, `rerender`, `render_picks`.
+
+### 4.3 `POST /analyze` — ① 단계만
 
 | 필드 | 설명 |
 |---|---|
 | `photos` | file[] **필수** (현재 엔드포인트는 1장 이상 요구. 파이프라인 함수는 0장 허용) |
-| `user_input` | `UserMaterialInput` JSON 문자열 (예: `{"name":"…","description":"…"}`) |
+| `user_input` | `UserMaterialInput` JSON 문자열 (예: `{"name":"…","original_use":"…","material_type":["플라스틱"]}`) |
 
 응답: `MaterialAnalysis` (`user_provided`, `ai_estimated[confidence, evidence]`, `unverifiable`, `notes`). Spring Boot는 이 응답을 **AI 초안**으로 그대로 저장하고, 사용자 수정본은 별도로 저장합니다.
 
-### 4.3 `POST /scenes` — ③~⑦ 단계 (사용자 확인 후)
+### 4.4 `POST /scenes` — ③~⑦ 단계 (사용자 확인 후)
 
 | 필드 | 설명 |
 |---|---|
@@ -219,11 +244,11 @@ curl -s -m 900 \
 
 응답: `scenes[]`(이미지는 `image_base64`), `ideas`, `scores`. **현재 `creativity`는 받지 않고 기본값 `balanced`로 동작**합니다.
 
-### 4.4 `POST /cases/extract` — ⓪ 관리자용
+### 4.5 `POST /cases/extract` — ⓪ 관리자용
 
 `case_id`, `record_text`(PDF 텍스트), `team_note`, `photos` → `CaseCard` 초안. 팀 검수 후 `data/case_cards.json`에 수동 추가합니다.
 
-### 4.5 `GET /`, `GET /outputs/*`
+### 4.6 `GET /`, `GET /outputs/*`
 테스트 웹 화면과 결과 정적 파일. 운영 배포 시에는 비활성화하거나 인증 뒤에 두세요.
 
 ---
@@ -357,7 +382,7 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 
 | 모델 | 쓰이는 곳 | 주요 필드 |
 |---|---|---|
-| `UserMaterialInput` | ① 입력 | `name`, `industry`, `size`, `quantity`, `material_type`, `description`, `constraints`, `interest`, `memo` (전부 선택) |
+| `UserMaterialInput` | ① 입력 | `name`, `original_use`, `material_type[]`, `shape[]`, `size`, `color`, `properties[]`, `interest`, `constraints`. 선택지는 `MaterialKind`·`ShapeKind`·`PropertyKind`. 스키마는 선택 항목(예전 기록 재생성용), 필수 검사는 `/generate`에서 |
 | `MaterialAnalysis` | ① 출력 | `user_provided: Feature[]`, `ai_estimated: EstimatedFeature[]`(`confidence`, `evidence`), `unverifiable: UnverifiableItem[]` |
 | `ConfirmedMaterial` | ②→③ | `name`, `features: ConfirmedFeature[]`(`origin`: user·ai_confirmed·ai_edited), `unverifiable: str[]`, `constraints: str[]`, `interest` |
 | `ChildVoice` | ②.5 | `id`, `child`, `says`, `first_action`, `twist`, `grows_into`, `logic: ChildLogic` |
@@ -376,7 +401,9 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 
 | 키 | 내용 | 품질 분석 용도 |
 |---|---|---|
-| `input`, `photos`, `creativity`, `provocation` | 요청 조건 | 실험 조건 비교 |
+| `input`, `photos`, `creativity`, `provocation`, `style`, `thinking` | 요청 조건 | 실험 조건 비교 |
+| `regenerated_from`, `regenerated_types`, `mode`, `used_titles` | 재생성 경로와 이미 쓴 제목 | 재생성 추적 |
+| `timings` | 단계별 시작·소요 시간 | 병목 확인 (모니터가 사용) |
 | `analysis` | ① AI 초안 | AI 추정 정확도 |
 | `confirmed_material` | ② 자동 확인 결과 | 어떤 특성이 다음 단계로 갔나 |
 | `child_voices` | ②.5 아이 기록 | 발상이 충분히 엉뚱했나 |
@@ -438,7 +465,7 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 | 도구 | 용도 |
 |---|---|
 | `check_baze.py` | 게이트웨이 연결, 모델 목록, 구조화 출력 |
-| `run_tests.py` | `test_materials/*`를 `/generate`로 일괄 실행. 옵션: 폴더 필터, `--no-photo`, `--creativity`, `--provocation`, `--url` |
+| `run_tests.py` | `test_materials/*`(입력폼 형식 `material.json`)를 `/generate`로 일괄 실행. 옵션: 폴더 필터, `--no-photo`, `--creativity`, `--provocation`, `--style`, `--url` |
 | Swagger `/docs` | 개별 요청 수동 테스트 |
 | `static/index.html` | 비개발자용 화면 테스트 |
 
