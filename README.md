@@ -24,6 +24,14 @@ cp .env.example .env
 
 `.env`에 BAZE 키를 넣은 뒤 서버를 켜고 http://localhost:8000 (화면) 또는 http://localhost:8000/docs (API)를 엽니다.
 
+생성 모니터는 메인 서버와 별도로 띄웁니다. 메인 서버가 `outputs/`에 저장한 실행 기록을 읽기만 하고, 15초마다 새 실행을 자동으로 반영합니다.
+
+```bash
+.venv/bin/uvicorn monitor.app:app --port 8001
+```
+
+http://localhost:8001 에서 소요 시간, 단계별 평균 시간, 소재별 최신 결과를 봅니다. `outputs` 위치가 다르면 `OUTPUTS_DIR` 환경 변수로 지정합니다.
+
 ```
 jawon-ai/
 ├── prompts/
@@ -39,6 +47,7 @@ jawon-ai/
 ├── schemas.py                  # 단계별 입출력 스키마 (Pydantic → Gemini 구조화 출력)
 ├── pipeline.py                 # 단계별 호출 함수 + 전체 흐름
 ├── app.py                      # FastAPI 엔드포인트 (Spring Boot가 호출)
+├── monitor/                    # 생성 모니터 (별도 서버, outputs/ 읽기 전용)
 └── data/case_cards.json        # 사례 DB 시드 (PDF 사례 ZA-001 변환본)
 ```
 
