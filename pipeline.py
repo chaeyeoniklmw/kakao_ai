@@ -65,7 +65,7 @@ IMAGE_STYLE = os.getenv("IMAGE_STYLE", "clay_real")  # prompts/styles/<이름>.t
 THINKING = {
     "voices": os.getenv("THINKING_VOICES", "high"),   # ②.5 아이 시점
     "ideate": os.getenv("THINKING_IDEATE", "high"),   # ③ 발산
-    "score":  os.getenv("THINKING_SCORE", "high"),    # ④ 채점
+    "score":  os.getenv("THINKING_SCORE", "low"),     # ④ 채점: low로도 high와 선택 일치도가 같고 70~90초 빠름 (README)
 }      # prompts/styles/<이름>.txt — clay(기본) | sketch
 
 # 그림체가 clay일 때 놀이 유형별 고정 배경색: 글을 읽지 않아도 세 장면의 유형이 구분된다.
@@ -527,13 +527,19 @@ def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
     scores = score(ideas, material, cases)
     picks = pick_best(ideas, scores, mode["w_surprise"], types=types,
                       avoid_channels=avoid_channels, exclude_titles=exclude_titles)
-    with ThreadPoolExecutor(max_workers=3) as ex:  # 유형 3개 병렬 렌더링
+    return {"voices": voices, "ideas": ideas, "scores": scores,
+            "scenes": render_picks(picks, material, photos, voices, style)}
+
+
+def render_picks(picks: list[TypePick], material: ConfirmedMaterial, photos: list[bytes],
+                 voices: list[ChildVoice] = (), style: str = IMAGE_STYLE) -> list[SceneResult]:
+    """⑤ 브리프 → ⑥ 렌더링 → ⑦ 검수를 장면마다 병렬로 돌린다."""
+    with ThreadPoolExecutor(max_workers=3) as ex:
         def run(p):
             SCENE.set(p.type)
             return make_scene(p, material, photos, voices, style)
         ctx = contextvars.copy_context()  # 스레드마다 TIMINGS 리스트를 공유하도록 복사해서 실행
-        scenes = list(ex.map(lambda p: ctx.copy().run(run, p), picks))
-    return {"voices": voices, "ideas": ideas, "scores": scores, "scenes": scenes}
+        return list(ex.map(lambda p: ctx.copy().run(run, p), picks))
 
 
 # ── 원스텝: 소재 입력 → 이미지 (사용자 확인 단계 생략) ─────────────
@@ -549,13 +555,18 @@ def auto_confirm(analysis: MaterialAnalysis, user_input: UserMaterialInput) -> C
                              constraints=constraints, interest=user_input.interest)
 
 
+def _start_timings() -> list:
+    timings: list = []
+    TIMINGS.set(timings)
+    _T0.set(time.time())
+    return timings
+
+
 def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
                         creativity: str = "balanced", provocation: Optional[str] = None,
                         style: str = IMAGE_STYLE) -> dict:
     """소재 사진(선택) + 입력 → 텍스트 모델(분석·아이 시점·발산·채점·브리프) → 이미지 모델(장면 3장)."""
-    timings: list = []
-    TIMINGS.set(timings)
-    _T0.set(time.time())
+    timings = _start_timings()
     analysis = analyze_material(photos, user_input)
     material = auto_confirm(analysis, user_input)
     result = generate_scenes(material, photos, creativity, provocation, style)
@@ -565,12 +576,29 @@ def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
 def regenerate_types(material: ConfirmedMaterial, photos: list[bytes], types: tuple,
                      avoid_channels: tuple = (), exclude_titles: tuple = (),
                      creativity: str = "balanced", provocation: Optional[str] = None,
-                     style: str = IMAGE_STYLE) -> dict:
-    """이전 실행의 확인된 소재 정보로 지정한 유형의 장면만 새로 만든다(① 분석은 건너뜀).
-    남겨 둘 장면과 채널이 겹치지 않게 하고, 이전에 나온 제목은 다시 고르지 않는다."""
-    timings: list = []
-    TIMINGS.set(timings)
-    _T0.set(time.time())
+                     style: str = IMAGE_STYLE, saved: Optional[dict] = None) -> dict:
+    """이전 실행의 확인된 소재 정보로 지정한 유형의 장면을 새 아이디어로 만든다(① 분석은 건너뜀).
+
+    saved={"voices","ideas","scores"}(이전 실행의 후보 12개와 점수)를 주면 먼저 그 후보 중
+    아직 쓰지 않은 다음 순위 후보를 골라 ②.5~④를 건너뛴다(브리프·렌더링·검수만, 약 1~2분).
+    남은 후보가 없으면 아이 시점 → 발산 → 채점을 새로 돌린다.
+    어느 쪽이든 남겨 둘 장면과 채널이 겹치지 않게 하고, 이미 쓴 제목은 다시 고르지 않는다."""
+    timings = _start_timings()
+    if saved and saved.get("ideas") and saved.get("scores"):
+        picks = pick_best(saved["ideas"], saved["scores"], CREATIVITY[creativity]["w_surprise"], types=types,
+                          avoid_channels=avoid_channels, exclude_titles=exclude_titles)
+        if all(p.idea for p in picks):
+            scenes = render_picks(picks, material, photos, saved["voices"], style)
+            return {"material": material, "voices": saved["voices"], "ideas": saved["ideas"],
+                    "scores": saved["scores"], "scenes": scenes, "timings": timings, "reused_candidates": True}
     result = generate_scenes(material, photos, creativity, provocation, style,
                              types=types, avoid_channels=avoid_channels, exclude_titles=exclude_titles)
-    return {"material": material, **result, "timings": timings}
+    return {"material": material, **result, "timings": timings, "reused_candidates": False}
+
+
+def rerender(material: ConfirmedMaterial, photos: list[bytes], picks: list[TypePick],
+             saved: dict, style: str = IMAGE_STYLE) -> dict:
+    """아이디어는 그대로 두고 그림만 다시 그린다: ⑤ 브리프 → ⑥ 렌더링 → ⑦ 검수."""
+    timings = _start_timings()
+    scenes = render_picks(picks, material, photos, saved["voices"], style)
+    return {"material": material, **saved, "scenes": scenes, "timings": timings}

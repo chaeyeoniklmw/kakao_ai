@@ -35,11 +35,17 @@ git pull origin main
 
 ### 생성 · 재생성 API (Swagger `/docs`의 "생성" 묶음)
 
-| 요청 | 하는 일 | 소요 |
-|---|---|---|
-| `POST /generate` | 소재 입력 화면 값 → 장면 3장(탐색·변형·조합) 생성 | 4~5분 |
-| `POST /regenerate/{run_id}` | 재생성(전체). 저장된 입력·사진으로 모델 전체를 처음부터 다시 돌려 3장을 새로 만든다 | 4~5분 |
-| `POST /regenerate/{run_id}/{play_type}` | 재생성(유형별). `play_type`(`탐색`·`변형`·`조합`) 한 장만 새로 만들고 나머지 두 장은 그대로 둔다. ① 분석은 이전 결과를 재사용하고, 새 장면은 남은 두 장면과 감각 채널이 겹치지 않으며 이전과 같은 제목은 고르지 않는다 | 약 4~5분 (발산·채점을 다시 돌리므로 전체와 비슷) |
+| 요청 | 하는 일 | 다시 도는 단계 | 소요 |
+|---|---|---|---|
+| `POST /generate` | 소재 입력 화면 값 → 장면 3장(탐색·변형·조합) 생성 | ①~⑦ 전부 | 4~5분 |
+| `POST /regenerate/{run_id}` | 재생성(전체). 세 장면을 새 아이디어로 | ②.5~⑦ (① 분석은 저장된 결과 재사용) | 4분 |
+| `POST /regenerate/{run_id}/{play_type}` | 재생성(유형별). 한 장면만 다른 아이디어로, 나머지 두 장은 그대로 | ⑤~⑦ (저장된 후보 12개에서 다음 순위 후보 사용. 다 쓰면 ②.5~④부터) | 1~2분 |
+| `POST /rerender/{run_id}` | 그림만 다시(전체). 세 장면의 아이디어는 그대로, 이미지만 새로 | ⑤~⑦ | 1~2분 |
+| `POST /rerender/{run_id}/{play_type}` | 그림만 다시(유형별). 한 장면의 이미지만 새로 | ⑤~⑦ | 1~2분 |
+
+`play_type`은 `탐색`·`변형`·`조합`. 유형별 재생성의 새 장면은 남은 두 장면과 감각 채널이 겹치지 않고, 같은 실행 줄기에서 이미 쓴 제목(`result.json`의 `used_titles`)은 다시 고르지 않는다. 응답의 `mode`로 실제로 어떤 경로를 탔는지 알 수 있다 (`full` / `new_ideas` / `next_candidate` / `rerender`).
+
+업로드 사진은 서버에서 한 번 정규화한다: EXIF 방향 보정 → 긴 변 2000px 이하 → JPEG (HEIC 포함, `pillow-heif`). 파이프라인·저장 파일(`input_N.jpg`)·재생성 입력이 모두 같은 JPEG를 쓴다. 모든 모델 호출 엔드포인트(`/analyze`, `/scenes`, `/cases/extract` 포함)는 스레드 풀에서 실행되어 다른 요청을 막지 않는다.
 
 `/generate` 입력은 소재 입력 화면과 같고 모두 필수다. 재질·형태·물성은 같은 키를 여러 번 보내 복수 선택한다.
 
@@ -69,6 +75,10 @@ curl -X POST http://localhost:8000/regenerate/<run_id>
 
 ```bash
 curl -X POST http://localhost:8000/regenerate/<run_id>/탐색
+```
+
+```bash
+curl -X POST http://localhost:8000/rerender/<run_id>/탐색
 ```
 
 재생성은 모두 결과를 새 `run_id` 폴더에 저장하고 원래 결과는 남긴다. 응답의 `regenerated_from`에 원래 `run_id`가, 유형별 재생성은 `regenerated_types`에 다시 만든 유형이, 유지된 장면에는 `kept_from`이 들어간다.

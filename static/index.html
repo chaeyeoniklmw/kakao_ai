@@ -89,7 +89,8 @@
   <section id="resultSec" hidden>
     <h2>2. 놀이 장면</h2>
     <div class="scenes" id="scenes"></div>
-    <button id="regenBtn">전체 다시 만들기</button>
+    <button id="regenBtn">전체 새 아이디어로 다시 만들기</button>
+    <button id="redrawBtn">전체 그림만 다시 그리기</button>
     <div class="status" id="s2"></div>
   </section>
 </main>
@@ -171,13 +172,13 @@ $("generateBtn").onclick = async () => {
 };
 
 // 저장된 입력·사진으로 모델을 다시 돌린다 (결과는 매번 새로 생성). type이 있으면 그 장면만, 없으면 3장 전체
-async function regenerate(type) {
+async function regenerate(type, redraw = false) {
   if (!lastRunId) return;
   document.querySelectorAll("button").forEach((b) => b.disabled = true);
-  const label = type ? `${type} 장면` : "전체";
-  const stop = timer($("s2"), `${label} 다시 만드는 중… ${type ? "2~3분" : "3~5분"} 걸립니다`);
+  const label = (type ? `${type} 장면` : "전체") + (redraw ? " 그림" : "");
+  const stop = timer($("s2"), `${label} 다시 만드는 중… ${type || redraw ? "1~2분" : "4~5분"} 걸립니다`);
   try {
-    const url = `/regenerate/${encodeURIComponent(lastRunId)}` + (type ? `/${encodeURIComponent(type)}` : "");
+    const url = `/${redraw ? "rerender" : "regenerate"}/${encodeURIComponent(lastRunId)}` + (type ? `/${encodeURIComponent(type)}` : "");
     const res = await post(url, new FormData());
     stop(); $("s2").className = "status"; $("s2").textContent = `${label} 다시 만들기 완료 (${res.seconds}초)`;
     lastRunId = res.run_id;
@@ -187,6 +188,7 @@ async function regenerate(type) {
   } finally { document.querySelectorAll("button").forEach((b) => b.disabled = false); }
 }
 $("regenBtn").onclick = () => regenerate();
+$("redrawBtn").onclick = () => regenerate(null, true);
 
 function renderScenes(scenes) {
   const box = $("scenes"); box.innerHTML = "";
@@ -205,9 +207,10 @@ function renderScenes(scenes) {
       ${s.next_play ? `<div class="meta">다음 놀이: ${esc(s.next_play)}</div>` : ""}
       ${s.check_before_use?.length ? `<div class="meta">사용 전 확인: ${esc(s.check_before_use.join(", "))}</div>` : ""}
       ${s.image_url ? `<div class="meta">검수 ${s.verified ? "통과" : "미통과"} · 시도 ${s.attempts}회${s.kept_from ? " · 이전 결과 유지" : ""}</div>` : ""}
-      <button class="redo" data-type="${esc(s.type)}">이 장면만 다시 만들기</button>
+      <button class="redo">다른 아이디어로</button> <button class="redo redraw">그림만 다시</button>
     </div>`;
     el.querySelector(".redo").onclick = () => regenerate(s.type);
+    el.querySelector(".redraw").onclick = () => regenerate(s.type, true);
     box.appendChild(el);
   });
   $("resultSec").hidden = false;
