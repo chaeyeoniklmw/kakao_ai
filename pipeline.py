@@ -310,16 +310,19 @@ def total_of(s: Score, w_surprise: int = CREATIVITY["balanced"]["w_surprise"]) -
 
 
 def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
-              top_k: int = 4) -> list[TypePick]:
+              top_k: int = 4, types: tuple = ("탐색", "변형", "조합"),
+              avoid_channels: tuple = (), exclude_titles: tuple = ()) -> list[TypePick]:
     """유형별 1개씩 고르되, 세 장면의 감각 채널이 서로 다르도록 조합 전체의 합계를 최대화한다.
-    feasible=False(특수 장비 필요)나 violates_constraint=True(알려진 제약 위반)는 제외."""
+    feasible=False(특수 장비 필요)나 violates_constraint=True(알려진 제약 위반)는 제외.
+    일부 유형만 다시 만들 때는 types로 유형을 좁히고, 남겨 둘 장면의 채널(avoid_channels)과
+    이전에 나온 제목(exclude_titles)을 피한다."""
     by_id = {s.idea_id: s for s in scores}
-    types = ("탐색", "변형", "조합")
     pools = []
     for t in types:
         cands = [(i, by_id[i.id]) for i in ideas
                  if i.type == t and i.id in by_id and by_id[i.id].type_fit > 1
                  and by_id[i.id].feasible and not by_id[i.id].violates_constraint
+                 and i.title not in exclude_titles
                  and total_of(by_id[i.id], w_surprise) >= MIN_TOTAL]
         if t in FORCE_CHANNELS:  # 고정 채널: 해당 채널 후보만. 하나도 없으면 원래 후보로 대체
             forced = [c for c in cands if c[0].channel == FORCE_CHANNELS[t]]
@@ -329,7 +332,8 @@ def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
 
     def combo_key(combo):
         chosen = [c for c in combo if c]
-        distinct = len({c[0].channel for c in chosen}) == len(chosen)
+        channels = [c[0].channel for c in chosen]
+        distinct = len(set(channels)) == len(chosen) and not set(channels) & set(avoid_channels)
         return (distinct, len(chosen), sum(total_of(c[1], w_surprise) for c in chosen))
 
     best = max(itertools.product(*pools), key=combo_key)  # 최대 4×4×4 = 64가지
@@ -514,13 +518,15 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
 
 def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
                     creativity: str = "balanced", provocation: Optional[str] = None,
-                    style: str = IMAGE_STYLE) -> dict:
+                    style: str = IMAGE_STYLE, types: tuple = ("탐색", "변형", "조합"),
+                    avoid_channels: tuple = (), exclude_titles: tuple = ()) -> dict:
     mode = CREATIVITY[creativity]
     cases = select_cases(material, load_cases())
     voices = imagine_children(material, mode["voices"], provocation) if mode["voices"] else []
     ideas = ideate(material, cases, voices, mode["min_from"])
     scores = score(ideas, material, cases)
-    picks = pick_best(ideas, scores, mode["w_surprise"])
+    picks = pick_best(ideas, scores, mode["w_surprise"], types=types,
+                      avoid_channels=avoid_channels, exclude_titles=exclude_titles)
     with ThreadPoolExecutor(max_workers=3) as ex:  # 유형 3개 병렬 렌더링
         def run(p):
             SCENE.set(p.type)
@@ -554,3 +560,17 @@ def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
     material = auto_confirm(analysis, user_input)
     result = generate_scenes(material, photos, creativity, provocation, style)
     return {"analysis": analysis, "material": material, **result, "timings": timings}
+
+
+def regenerate_types(material: ConfirmedMaterial, photos: list[bytes], types: tuple,
+                     avoid_channels: tuple = (), exclude_titles: tuple = (),
+                     creativity: str = "balanced", provocation: Optional[str] = None,
+                     style: str = IMAGE_STYLE) -> dict:
+    """이전 실행의 확인된 소재 정보로 지정한 유형의 장면만 새로 만든다(① 분석은 건너뜀).
+    남겨 둘 장면과 채널이 겹치지 않게 하고, 이전에 나온 제목은 다시 고르지 않는다."""
+    timings: list = []
+    TIMINGS.set(timings)
+    _T0.set(time.time())
+    result = generate_scenes(material, photos, creativity, provocation, style,
+                             types=types, avoid_channels=avoid_channels, exclude_titles=exclude_titles)
+    return {"material": material, **result, "timings": timings}

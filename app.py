@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import shutil
 import time
 import uuid
 from datetime import datetime
@@ -91,7 +92,38 @@ async def run_and_save(request: Request, data: list[bytes], user: UserMaterialIn
         result = await run_in_threadpool(pipeline.generate_from_input, data, user, creativity, provocation, style)
     except Exception as e:  # 게이트웨이 타임아웃 등을 그대로 보여 줌
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
+    return save_run(request, t0, data, user, creativity, provocation, style, result,
+                    analysis=result["analysis"].model_dump(), regenerated_from=regenerated_from)
 
+
+def scene_dict(s, voices: dict, url: Optional[str]) -> dict:
+    """파이프라인의 장면 결과(SceneResult)를 API 응답용 dict로 바꾼다."""
+    idea = s.pick.idea
+    return {
+        "type": s.pick.type,
+        "title": idea.title if idea else None,
+        "use_shift": idea.use_shift if idea else None,
+        "channel": idea.channel if idea else None,
+        "made_thing": idea.made_thing if idea else None,
+        "child_logic": idea.child_logic if idea else None,
+        "child_says": voices[idea.from_voice].says if idea and idea.from_voice in voices else None,
+        "caption": (s.brief.caption_ko if s.brief else
+                    "이미지를 만들지 못했습니다. 다시 시도해 주세요." if s.error else s.pick.reason),
+        "image_url": url,
+        "verified": s.verification.passed if s.verification else None,
+        "attempts": s.attempts,
+        "error": s.error,
+        "next_play": idea.next_play if idea else None,
+        "check_before_use": idea.check_before_use if idea else [],
+    }
+
+
+def save_run(request: Request, t0: float, data: list[bytes], user: UserMaterialInput, creativity: str,
+             provocation: Optional[str], style: str, result: dict, analysis: Optional[dict],
+             regenerated_from: Optional[str] = None, regenerated_types: Optional[list[str]] = None,
+             kept: Optional[tuple[Path, list[dict]]] = None) -> dict:
+    """결과를 outputs/<run_id>/에 새 폴더로 저장한다.
+    kept=(이전 폴더, 이전 장면 dict 목록)이면 그 장면은 이미지를 복사해 그대로 남긴다(유형별 다시 만들기)."""
     run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]  # 동시·연속 요청이 같은 초에 끝나도 겹치지 않게
     out = OUTPUTS / run_id
     out.mkdir()
@@ -101,7 +133,7 @@ async def run_and_save(request: Request, data: list[bytes], user: UserMaterialIn
     base_url = str(request.base_url).rstrip("/")
     voices = {v.id: v for v in result["voices"]}
     w = pipeline.CREATIVITY[creativity]["w_surprise"]
-    scenes = []
+    full = []  # result.json에 남길 장면 (이미지 프롬프트·검수 내역 포함)
     for s in result["scenes"]:
         url = None
         if s.image:
@@ -109,28 +141,25 @@ async def run_and_save(request: Request, data: list[bytes], user: UserMaterialIn
             fname = f"{s.pick.type}.{ext}"
             (out / fname).write_bytes(s.image)
             url = f"{base_url}/outputs/{run_id}/{fname}"
-        idea = s.pick.idea
-        scenes.append({
-            "type": s.pick.type,
-            "title": idea.title if idea else None,
-            "use_shift": idea.use_shift if idea else None,
-            "channel": idea.channel if idea else None,
-            "made_thing": idea.made_thing if idea else None,
-            "child_logic": idea.child_logic if idea else None,
-            "child_says": voices[idea.from_voice].says if idea and idea.from_voice in voices else None,
-            "caption": (s.brief.caption_ko if s.brief else
-                        "이미지를 만들지 못했습니다. 다시 시도해 주세요." if s.error else s.pick.reason),
-            "image_url": url,
-            "verified": s.verification.passed if s.verification else None,
-            "attempts": s.attempts,
-            "error": s.error,
-            "next_play": idea.next_play if idea else None,
-            "check_before_use": idea.check_before_use if idea else [],
-        })
+        full.append({**scene_dict(s, voices, url), "image_prompt": s.prompt,
+                     "verification": s.verification.model_dump() if s.verification else None})
+    if kept:
+        src_dir, old_scenes = kept
+        for sc in old_scenes:
+            sc = dict(sc)
+            img = next(src_dir.glob(f"{sc['type']}.*"), None)
+            if img:
+                shutil.copy(img, out / img.name)
+                sc["image_url"] = f"{base_url}/outputs/{run_id}/{img.name}"
+            sc["kept_from"] = src_dir.name
+            full.append(sc)
+    order = {"탐색": 0, "변형": 1, "조합": 2}
+    full.sort(key=lambda sc: order.get(sc["type"], 9))
 
     log = {
         "run_id": run_id,
         "regenerated_from": regenerated_from,
+        "regenerated_types": regenerated_types,
         "seconds": round(time.time() - t0),
         "input": user.model_dump(exclude_none=True),
         "photos": len(data),
@@ -140,34 +169,67 @@ async def run_and_save(request: Request, data: list[bytes], user: UserMaterialIn
         "thinking": pipeline.THINKING,
         "timings": result.get("timings", []),
         "child_voices": [v.model_dump() for v in result["voices"]],
-        "analysis": result["analysis"].model_dump(),
+        "analysis": analysis,
         "confirmed_material": result["material"].model_dump(),
         "ideas": [i.model_dump() for i in result["ideas"]],
         "scores": [{**s.model_dump(), "total": pipeline.total_of(s, w)} for s in result["scores"]],
-        "scenes": [{**sc, "image_prompt": s.prompt,
-                    "verification": s.verification.model_dump() if s.verification else None}
-                   for sc, s in zip(scenes, result["scenes"])],
+        "scenes": full,
     }
     (out / "result.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    return {"run_id": run_id, "regenerated_from": regenerated_from, "seconds": log["seconds"], "photos": len(data), "creativity": creativity,
-            "style": style,
-            "scenes": scenes,
+    public = [{k: v for k, v in sc.items() if k not in ("image_prompt", "verification")} for sc in full]
+    return {"run_id": run_id, "regenerated_from": regenerated_from, "regenerated_types": regenerated_types,
+            "seconds": log["seconds"], "photos": len(data), "creativity": creativity, "style": style,
+            "scenes": public,
             "log_url": f"{base_url}/outputs/{run_id}/result.json"}
+
+
+def load_run(run_id: str) -> tuple[Path, dict, list[bytes]]:
+    src = OUTPUTS / run_id
+    if "/" in run_id or ".." in run_id or not (src / "result.json").is_file():
+        raise HTTPException(404, f"실행 기록을 찾을 수 없습니다: {run_id}")
+    prev = json.loads((src / "result.json").read_text(encoding="utf-8"))
+    data = [p.read_bytes() for p in sorted(src.glob("input_*.jpg"), key=lambda p: int(p.stem.split("_")[1]))]
+    return src, prev, data
 
 
 @app.post("/regenerate/{run_id}", tags=["결과 테스트"])
 async def regenerate(request: Request, run_id: str):
     """**같은 입력으로 다시 만들기.** 이전 실행(`run_id`)에 저장된 입력값·사진으로 모델 전체(분석 → … → 렌더링 → 검수)를
     처음부터 다시 돌린다. 결과는 매번 새로 생성되며(캐시 없음), 새 `run_id` 폴더에 저장된다. 원래 결과는 그대로 남는다."""
-    src = OUTPUTS / run_id
-    if "/" in run_id or ".." in run_id or not (src / "result.json").is_file():
-        raise HTTPException(404, f"실행 기록을 찾을 수 없습니다: {run_id}")
-    prev = json.loads((src / "result.json").read_text(encoding="utf-8"))
-    data = [p.read_bytes() for p in sorted(src.glob("input_*.jpg"), key=lambda p: int(p.stem.split("_")[1]))]
+    _, prev, data = load_run(run_id)
     user = UserMaterialInput(**prev.get("input", {}))
     return await run_and_save(request, data, user, prev.get("creativity", "balanced"), prev.get("provocation"),
                               prev.get("style", pipeline.IMAGE_STYLE), regenerated_from=run_id)
+
+
+@app.post("/regenerate/{run_id}/{play_type}", tags=["결과 테스트"])
+async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐색", "변형", "조합"]):
+    """**한 유형만 다시 만들기.** 이전 실행(`run_id`)에서 `play_type`(탐색·변형·조합) 장면 하나만 새로 만들고,
+    나머지 두 장면은 그대로 둔다. 이전 실행의 확인된 소재 정보를 다시 써서 ① 분석은 건너뛰고,
+    아이 시점 → 발산 → 채점을 새로 돌린 뒤 그 유형만 렌더링·검수한다.
+    새 장면은 남겨 둔 두 장면과 감각 채널이 겹치지 않고, 이전과 같은 제목은 고르지 않는다.
+    결과(장면 3개)는 새 `run_id` 폴더에 저장되며 원래 결과는 그대로 남는다."""
+    src, prev, data = load_run(run_id)
+    if "confirmed_material" not in prev:
+        raise HTTPException(409, "이 실행 기록에는 확인된 소재 정보가 없어 한 유형만 다시 만들 수 없습니다. 전체 다시 만들기를 쓰세요.")
+    user = UserMaterialInput(**prev.get("input", {}))
+    creativity = prev.get("creativity", "balanced")
+    style = prev.get("style", pipeline.IMAGE_STYLE)
+    material = ConfirmedMaterial(**prev["confirmed_material"])
+    old = prev.get("scenes", [])
+    kept = [sc for sc in old if sc.get("type") != play_type]
+    avoid = tuple(sc["channel"] for sc in kept if sc.get("channel"))
+    exclude = tuple(sc["title"] for sc in old if sc.get("type") == play_type and sc.get("title"))
+    t0 = time.time()
+    try:
+        result = await run_in_threadpool(pipeline.regenerate_types, material, data, (play_type,), avoid, exclude,
+                                         creativity, prev.get("provocation"), style)
+    except Exception as e:
+        raise HTTPException(502, f"{type(e).__name__}: {e}") from e
+    return save_run(request, t0, data, user, creativity, prev.get("provocation"), style, result,
+                    analysis=prev.get("analysis"), regenerated_from=run_id, regenerated_types=[play_type],
+                    kept=(src, kept))
 
 
 @app.post("/analyze", response_model=MaterialAnalysis)

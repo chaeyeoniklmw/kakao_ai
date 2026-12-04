@@ -30,6 +30,21 @@ git pull origin main
 .venv/bin/uvicorn monitor.app:app --port 8001
 ```
 
+### 다시 만들기 API
+
+| 요청 | 하는 일 |
+|---|---|
+| `POST /regenerate/{run_id}` | 세 유형(탐색·변형·조합) 전체를 같은 입력으로 처음부터 다시 만든다 |
+| `POST /regenerate/{run_id}/{play_type}` | `play_type`(`탐색`·`변형`·`조합`) 하나만 다시 만들고 나머지 두 장면은 그대로 둔다. ① 분석은 이전 결과를 재사용하고, 새 장면은 남은 두 장면과 감각 채널이 겹치지 않으며 이전과 같은 제목은 고르지 않는다 |
+
+둘 다 결과를 새 `run_id` 폴더에 저장하고 원래 결과는 남긴다. 응답의 `regenerated_from`에 원래 `run_id`가, 유형별 다시 만들기는 `regenerated_types`에 다시 만든 유형이 들어간다.
+
+```bash
+curl -X POST http://localhost:8000/regenerate/<run_id>/탐색
+```
+
+조합 장면은 감각 채널을 '빛'으로 고정한다(`FORCE_CHANNELS`, 기본 `조합:빛`). 끄려면 `FORCE_CHANNELS=""`.
+
 빠른 시작:
 
 ```bash
