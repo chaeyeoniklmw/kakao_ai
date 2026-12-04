@@ -84,10 +84,10 @@ CREATIVITY = {
     "balanced": {"voices": 4, "min_from": 1, "w_surprise": 2},  # 기본값
     "wild":     {"voices": 6, "min_from": 2, "w_surprise": 4},  # 어른이 상상 못한 놀이를 적극 선택
 }
-# 유형별 감각 채널 고정 (하드 설정). 기본: 조합 장면은 항상 '빛'.
-# 환경 변수로 바꿀 수 있다. 예) FORCE_CHANNELS="조합:빛,탐색:소리"  /  끄기: FORCE_CHANNELS=""
+# 유형별 감각 채널 고정. 기본: 고정 없음 (모든 유형이 후보 점수대로 채널을 고른다).
+# 고정하려면 환경 변수로 지정한다. 예) FORCE_CHANNELS="조합:빛"  /  FORCE_CHANNELS="조합:빛,탐색:소리"
 FORCE_CHANNELS = dict(pair.split(":", 1) for pair in
-                      os.getenv("FORCE_CHANNELS", "조합:빛").replace(" ", "").split(",") if ":" in pair)
+                      os.getenv("FORCE_CHANNELS", "").replace(" ", "").split(",") if ":" in pair)
 
 MAX_RENDER_RETRY = 2      # ⑦ 검수 실패 시 재생성 횟수
 MIN_TOTAL = 12            # ④ 이 점수 미만이면 해당 유형은 "적합한 장면 없음"
