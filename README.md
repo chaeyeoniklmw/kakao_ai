@@ -1,6 +1,7 @@
 # 자원도감 AI
 
-![생성 예시: 종이관](docs/images/example.jpg)
+<img width="2027" height="500" alt="종이관" src="https://github.com/user-attachments/assets/ee4c8e49-0c55-4cc2-9096-663c175e6649" />
+
 
 **기업에서 나온 잔여 소재의 사진과 정보를 입력하면, 아이들이 그 소재로 노는 장면 이미지 3장을 생성하는 FastAPI 서버 구축**
 
