@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 PlayType = Literal["탐색", "변형", "조합"]
 # 감각 채널: 세 장면이 서로 다른 채널을 쓰도록 선택 단계에서 강제한다 (pipeline.pick_best)
@@ -59,17 +59,89 @@ class CaseCard(BaseModel):
 
 
 # ── 1. 소재 분석 ────────────────────────────────────────────
+# 칩(복수 선택)에서 정보가 없는 값. 특성으로 넘기지 않고, "모름"은 AI가 사진에서 추정할 항목으로 표시한다.
+UNKNOWN_CHIPS = {"모름", "잘 모름", "모르겠음"}
+EMPTY_CHIPS = {"기타", ""}
+
+
+def _chips(values) -> list[str]:
+    """칩 값 정리: 문자열이면 쉼표로 나누고, 공백·중복을 없앤다. Spring이 'a,b'로 보내도, 같은 키를 반복해 보내도 된다."""
+    if values is None:
+        return []
+    if isinstance(values, str):
+        values = [values]
+    out: list[str] = []
+    for v in values:
+        for part in str(v).split(","):
+            part = part.strip()
+            if part.startswith("기타:") or part.startswith("기타 :"):  # "기타: 직접 입력한 값" 형식 허용
+                part = part.split(":", 1)[1].strip()
+            if part and part not in out:
+                out.append(part)
+    return out
+
+
 class UserMaterialInput(BaseModel):
-    """사용자가 폼에 입력하는 소재 정보 (전부 선택 항목)."""
+    """사용자가 소재 입력 화면에서 넣는 정보 (화면: 2. 소재 입력).
+
+    화면 항목 → 필드
+      소재 이름 → name / 기존 쓰임 → prior_use / 재질(칩) → material_types / 형태(칩) → shapes
+      크기 및 두께 → size / 색상 → color / 물성 및 특징(칩) → properties
+      알아보고 싶은 활용 → interest / 기타 특이사항 및 제약 → constraints
+    칩 값 "모름"은 특성이 아니라 'AI가 추정할 항목'으로, "기타"만 단독으로 오면 무시한다.
+    description·quantity·industry·memo·material_type은 이전 화면 호환용(선택)."""
     name: Optional[str] = None
-    industry: Optional[str] = None
-    size: Optional[str] = None
+    prior_use: Optional[str] = Field(None, description="기존 쓰임 (예: 원단을 감는 데 사용했어요). use_shift의 '원래 쓰임'이 된다")
+    material_types: list[str] = Field(default_factory=list, description="재질 칩 (복수): 종이·판지, 섬유·원단, 목재, 플라스틱, 금속, 유리, 고무, 스펀지·폼, 복합소재, 기타, 모름")
+    shapes: list[str] = Field(default_factory=list, description="형태 칩 (복수): 판·판재형, 시트·원단형, 원통·관형, 블록형, 조각형, 실·끈형, 비정형, 기타, 모름")
+    size: Optional[str] = Field(None, description="크기 및 두께 (예: 지름 약 8cm, 길이 30~60cm, 두께 약 3mm)")
+    color: Optional[str] = Field(None, description="색상 (예: 갈색)")
+    properties: list[str] = Field(default_factory=list, description="물성 및 특징 칩 (복수): 잘 휘어져요, 잘 늘어나요, 부드러워요, 속이 비어있어요, 거칠거칠해요, 가벼워요, 서로 끼울 수 있어요, 쌓을 수 있어요, 단단해요, 빛이 통과해요, 기타, 모름")
+    interest: Optional[str] = Field(None, description="알아보고 싶은 활용 (예: 유아 놀이 프로그램, 단체 프로그램)")
+    constraints: Optional[str] = Field(None, description="기타 특이사항 및 제약 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음)")
+    # 이전 화면 호환 (선택)
+    description: Optional[str] = Field(None, description="생김새 설명 (이전 화면). 색·모양·질감")
     quantity: Optional[str] = None
+    industry: Optional[str] = None
     material_type: Optional[str] = None
-    description: Optional[str] = Field(None, description="생김새 설명: 색, 모양, 질감, 두께 (사진이 없을 때 이미지의 근거)")
-    constraints: Optional[str] = Field(None, description="알려진 제약 (예: 자르면 가루가 날림, 절단면이 거칠 수 있음)")
-    interest: Optional[str] = Field(None, description="알아보고 싶은 활용 (예: 단체 프로그램, 유아반 감각 놀이)")
     memo: Optional[str] = None
+
+    @field_validator("material_types", "shapes", "properties", mode="before")
+    @classmethod
+    def _clean_chips(cls, v):
+        return _chips(v)
+
+    def unknown_items(self) -> list[str]:
+        """사용자가 '모름'을 고른 항목 이름."""
+        return [label for label, vals in (("재질", self.material_types), ("형태", self.shapes),
+                                          ("물성 및 특징", self.properties))
+                if any(x in UNKNOWN_CHIPS for x in vals)]
+
+    def has_material_info(self) -> bool:
+        """사진 없이도 소재를 그릴 근거가 있는가."""
+        return bool(self.name or self.description or self.color or self.shapes or self.properties)
+
+    def for_prompt(self) -> dict:
+        """① 분석에 넘기는 형태: 화면의 한국어 항목 이름으로, 빈 값과 '모름'·'기타'는 뺀다."""
+        known = lambda vals: [x for x in vals if x not in UNKNOWN_CHIPS | EMPTY_CHIPS]
+        material = known(self.material_types) + ([self.material_type] if self.material_type else [])
+        d = {
+            "소재 이름": self.name,
+            "기존 쓰임": self.prior_use,
+            "재질": material,
+            "형태": known(self.shapes),
+            "크기 및 두께": self.size,
+            "색상": self.color,
+            "물성 및 특징": known(self.properties),
+            "수량": self.quantity,
+            "업종": self.industry,
+            "생김새 설명": self.description,
+            "알아보고 싶은 활용": self.interest,
+            "기타 특이사항 및 제약": self.constraints,
+            "메모": self.memo,
+            "사용자가 모름을 고른 항목 (사진에서 추정할 것)": self.unknown_items(),
+        }
+        return {k: v for k, v in d.items() if v}
 
 
 class Feature(BaseModel):
@@ -104,6 +176,7 @@ class ConfirmedFeature(BaseModel):
 
 class ConfirmedMaterial(BaseModel):
     name: Optional[str] = None
+    prior_use: Optional[str] = Field(None, description="기업이 입력한 기존 쓰임. use_shift의 '원래 쓰임' 쪽 근거")
     features: list[ConfirmedFeature]
     unverifiable: list[str] = Field(description="실물 확인 전까지 전제로 쓰면 안 되는 항목")
     constraints: list[str] = Field(default_factory=list, description="기업이 입력한 알려진 제약. 어기는 활동은 만들지 않는다")

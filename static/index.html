@@ -34,6 +34,9 @@
   .scene .shift { font-weight: 600; color: var(--accent); margin: 2px 0 6px; font-size: 13px; }
   .scene .says { font-style: italic; color: #8a5a2b; margin: 4px 0 6px; }
   .scene .meta { color: var(--muted); font-size: 12px; margin-top: 8px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; }
+  .chips button { margin:0; padding:6px 12px; border-radius:999px; background:#eee; color:var(--ink); font-size:13px; }
+  .chips button.on { background:var(--ink); color:#fff; }
   .empty { aspect-ratio: 4/3; display:flex; align-items:center; justify-content:center; color: var(--muted); padding: 16px; text-align:center; background:#f4f1ea; }
   @media (max-width: 760px) { .scenes, .grid2 { grid-template-columns: 1fr; } }
 </style>
@@ -49,19 +52,21 @@
     <input type="file" id="photos" accept="image/*" multiple>
     <div class="thumbs" id="thumbs"></div>
     <div class="grid2">
-      <div><label>소재 이름</label><input type="text" id="name" placeholder="예: PVC 배관 연결부품"></div>
-      <div><label>수량</label><input type="text" id="quantity" placeholder="예: 약 500개"></div>
-      <div><label>크기</label><input type="text" id="size" placeholder="예: 지름 3cm"></div>
-      <div><label>재질</label><input type="text" id="material_type" placeholder="예: 플라스틱"></div>
+      <div><label>소재 이름</label><input type="text" id="name" placeholder="예) 종이관"></div>
+      <div><label>크기 및 두께</label><input type="text" id="size" placeholder="예) 지름 약 8cm, 길이 30~60cm, 두께 약 3mm"></div>
+      <div><label>기존 쓰임</label><input type="text" id="prior_use" placeholder="예) 원단을 감는 데 사용했어요"></div>
+      <div><label>색상</label><input type="text" id="color" placeholder="예) 갈색"></div>
     </div>
-    <label>생김새 설명 (사진이 없을 때 중요)</label>
-    <textarea id="description" rows="2" placeholder="예: 흰색 얇은 부직포, 손으로 당기면 살짝 늘어남, 폭 40cm 롤로 감겨 있음"></textarea>
+    <label>재질 <small>복수 선택 가능</small></label>
+    <div class="chips" data-field="material_types">종이·판지,섬유·원단,목재,플라스틱,금속,유리,고무,스펀지·폼,복합소재,기타,모름</div>
+    <label>형태 <small>복수 선택 가능</small></label>
+    <div class="chips" data-field="shapes">판·판재형,시트·원단형,원통·관형,블록형,조각형,실·끈형,비정형,기타,모름</div>
+    <label>물성 및 특징 <small>복수 선택 가능</small></label>
+    <div class="chips" data-field="properties">잘 휘어져요,잘 늘어나요,부드러워요,속이 비어있어요,거칠거칠해요,가벼워요,서로 끼울 수 있어요,쌓을 수 있어요,단단해요,빛이 통과해요,기타,모름</div>
     <div class="grid2">
-      <div><label>알려진 제약 (선택, 쉼표로 구분)</label><input type="text" id="constraints" placeholder="예: 자르면 가루가 날림"></div>
-      <div><label>알아보고 싶은 활용 (선택)</label><input type="text" id="interest" placeholder="예: 단체 프로그램"></div>
+      <div><label>알아보고 싶은 활용</label><input type="text" id="interest" placeholder="예) 유아 놀이 프로그램"></div>
+      <div><label>기타 특이사항 및 제약</label><input type="text" id="constraints" placeholder="소재를 사용할 때 주의할 점이 있나요?"></div>
     </div>
-    <label>메모</label>
-    <textarea id="memo" rows="2" placeholder="예: 생산 후 남은 재고"></textarea>
     <div class="grid2">
       <div><label>창의성</label>
         <select id="creativity">
@@ -89,6 +94,17 @@
 <script>
 const $ = (id) => document.getElementById(id);
 let files = [];
+
+// 칩(복수 선택): 화면의 재질·형태·물성 버튼
+document.querySelectorAll(".chips").forEach((box) => {
+  const items = box.textContent.split(","); box.textContent = "";
+  items.forEach((t) => {
+    const b = document.createElement("button"); b.type = "button"; b.textContent = t.trim();
+    b.onclick = () => b.classList.toggle("on");
+    box.appendChild(b);
+  });
+});
+const chipValues = (field) => [...document.querySelectorAll(`.chips[data-field="${field}"] button.on`)].map((b) => b.textContent);
 
 $("photos").addEventListener("change", (e) => {
   files = [...e.target.files].slice(0, 5);
@@ -132,16 +148,18 @@ function timer(el, msg) {
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
 $("generateBtn").onclick = async () => {
-  if (!files.length && !$("name").value.trim() && !$("description").value.trim()) {
-    $("s1").textContent = "사진을 올리거나, 소재 이름이나 생김새 설명을 입력하세요."; return;
+  if (!files.length && !$("name").value.trim() && !$("color").value.trim()
+      && !chipValues("shapes").length && !chipValues("properties").length) {
+    $("s1").textContent = "사진을 올리거나, 소재 이름·색상·형태·물성 중 하나를 입력하세요."; return;
   }
   $("generateBtn").disabled = true;
-  const stop = timer($("s1"), "소재를 읽고 놀이 장면을 그리는 중… 3~5분 걸립니다");
+  const stop = timer($("s1"), "소재를 읽고 놀이 장면을 그리는 중… 2~3분 걸립니다");
   try {
     const fd = await photoForm();
-    for (const k of ["name", "description", "quantity", "size", "material_type", "constraints", "interest", "memo", "style", "creativity", "provocation"]) {
+    for (const k of ["name", "prior_use", "size", "color", "interest", "constraints", "style", "creativity", "provocation"]) {
       const v = $(k).value.trim(); if (v) fd.append(k, v);
     }
+    for (const k of ["material_types", "shapes", "properties"]) chipValues(k).forEach((v) => fd.append(k, v));
     const res = await post("/generate", fd);
     stop(); $("s1").textContent = `완료 (${res.seconds}초)`;
     renderScenes(res.scenes);
