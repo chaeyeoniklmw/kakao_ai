@@ -55,6 +55,15 @@ for d in dirs:
         continue
     res = r.json()
     print(f"  ✓ {round(time.time() - t0)}초 · 로그 {res['log_url']}")
+    tm = res.get("timing")
+    if tm:
+        print(f"  ⏱ 텍스트 단계 {tm['text_phase_seconds']}초 + 이미지 단계 {tm['image_phase_seconds']}초"
+              f" (서버 기준 총 {tm['total_seconds']}초)")
+        for st in tm["by_step"]:
+            fail = f", 실패 {st['failed']}" if st["failed"] else ""
+            print(f"     {st['step']:<10} {st['calls']}회 · 합계 {st['seconds']}초 · 최대 {st['max']}초{fail}")
+        if tm["by_scene"]:
+            print("     장면별: " + ", ".join(f"{k} {v}초" for k, v in tm["by_scene"].items()))
     for s in res["scenes"]:
         says = f" — “{s['child_says']}”" if s.get("child_says") else ""
         print(f"  [{s['type']}·{s.get('channel')}] {s['title']} — {s.get('use_shift')}{says}")
@@ -62,7 +71,7 @@ for d in dirs:
         print(f"       {s['image_url']}  검수 {'통과' if s['verified'] else '미통과'} · {s['attempts']}회")
     summary.append({"material": d.name, "name": info["name"], "photos": len(photos),
                     "creativity": args.creativity, "provocation": args.provocation,
-                    "run_id": res["run_id"], "seconds": res["seconds"],
+                    "run_id": res["run_id"], "seconds": res["seconds"], "timing": res.get("timing"),
                     "scenes": [{k: s.get(k) for k in ("type", "title", "channel", "use_shift", "made_thing", "child_logic",
                                                        "child_says", "verified", "image_url")}
                                for s in res["scenes"]]})

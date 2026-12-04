@@ -23,6 +23,7 @@ import base64
 import contextvars
 import functools
 import json
+import logging
 import threading
 import time
 import os
@@ -116,6 +117,7 @@ TIMINGS: contextvars.ContextVar = contextvars.ContextVar("timings", default=None
 SCENE: contextvars.ContextVar = contextvars.ContextVar("scene", default="")
 _T0: contextvars.ContextVar = contextvars.ContextVar("t0", default=0.0)
 _LOCK = threading.Lock()
+log_time = logging.getLogger("jawon.timing")  # 서버 콘솔에 단계별 소요 시간을 실시간으로 찍는다
 
 
 def timed(step: str):
@@ -130,14 +132,56 @@ def timed(step: str):
                 ok = False
                 raise
             finally:
+                sec = round(time.time() - start, 1)
                 log = TIMINGS.get()
+                rel = round(start - _T0.get(), 1) if log is not None else None
                 if log is not None:
                     with _LOCK:
                         log.append({"step": step, "scene": SCENE.get(), "ok": ok,
-                                    "start": round(start - _T0.get(), 1),
-                                    "seconds": round(time.time() - start, 1)})
+                                    "start": rel, "seconds": sec})
+                scene = f"[{SCENE.get()}] " if SCENE.get() else ""
+                at = f" (요청 시작 후 +{rel}초에 시작)" if rel is not None else ""
+                log_time.info("⏱ %s%s %.1f초%s%s", scene, step, sec, "" if ok else " ✗실패", at)
         return wrapper
     return deco
+
+
+def start_timing() -> list:
+    """요청 하나의 시간 측정을 시작한다. 반환된 리스트에 @timed 단계가 끝날 때마다 한 줄씩 쌓인다."""
+    timings: list = []
+    TIMINGS.set(timings)
+    _T0.set(time.time())
+    return timings
+
+
+def summarize_timings(timings: list, total: float) -> dict:
+    """단계별 기록을 읽기 쉬운 요약으로 만든다.
+    - text_phase_seconds: 이미지 단계 전까지(①~④, 장면과 무관한 단계)가 끝난 시점
+    - image_phase_seconds: 그 뒤 장면 3개(⑤⑥⑦, 병렬)가 끝날 때까지
+    - by_step: 단계별 호출 수·합계·최대 (장면 3개는 병렬이라 합계가 실제 경과보다 클 수 있음)
+    - by_scene: 장면(유형)별 실제 경과 시간"""
+    steps: dict = {}
+    for t in timings:
+        s = steps.setdefault(t["step"], {"step": t["step"], "calls": 0, "seconds": 0.0, "max": 0.0, "failed": 0})
+        s["calls"] += 1
+        s["seconds"] = round(s["seconds"] + t["seconds"], 1)
+        s["max"] = max(s["max"], t["seconds"])
+        s["failed"] += 0 if t["ok"] else 1
+    common = [t["start"] + t["seconds"] for t in timings if not t["scene"]]
+    text_end = round(max(common), 1) if common else 0.0
+    scenes: dict = {}
+    for t in timings:
+        if t["scene"]:
+            sc = scenes.setdefault(t["scene"], {"first": t["start"], "end": 0.0})
+            sc["first"] = min(sc["first"], t["start"])
+            sc["end"] = max(sc["end"], t["start"] + t["seconds"])
+    return {
+        "total_seconds": round(total, 1),
+        "text_phase_seconds": text_end,
+        "image_phase_seconds": round(max(total - text_end, 0), 1) if scenes else 0.0,
+        "by_step": list(steps.values()),
+        "by_scene": {k: round(v["end"] - v["first"], 1) for k, v in scenes.items()},
+    }
 
 
 # ── 공통 헬퍼 ───────────────────────────────────────────────
@@ -533,9 +577,7 @@ def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
                         creativity: str = "balanced", provocation: Optional[str] = None,
                         style: str = IMAGE_STYLE) -> dict:
     """소재 사진(선택) + 입력 → 텍스트 모델(분석·아이 시점·발산·채점·브리프) → 이미지 모델(장면 3장)."""
-    timings: list = []
-    TIMINGS.set(timings)
-    _T0.set(time.time())
+    timings = start_timing()
     analysis = analyze_material(photos, user_input)
     material = auto_confirm(analysis, user_input)
     result = generate_scenes(material, photos, creativity, provocation, style)

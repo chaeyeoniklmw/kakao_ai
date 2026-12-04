@@ -459,6 +459,19 @@ for attempt in 1..(1 + MAX_RENDER_RETRY):        # 최대 3회
 
 재시도가 없으면 Flash 9~10회 + 이미지 3장. 실측 소요 시간: safe ≈ 4분, balanced 5~7분, wild(사진 없음) ≈ 7분.
 
+### 소요 시간 확인하기
+
+단계마다 `@timed`가 걸려 있어서, 요청 하나에 대해 아래 네 곳에서 시간을 볼 수 있다.
+
+| 어디서 | 무엇이 보이나 |
+|---|---|
+| 서버 콘솔 (uvicorn 터미널) | 단계가 끝날 때마다 실시간 한 줄: `⏱ [변형] ⑥ 렌더링 41.3초 (요청 시작 후 +95.2초에 시작)`. 끝나면 `■ /generate 완료 …초 = 텍스트 단계 …초 + 이미지 단계 …초 \| 장면별 …` |
+| 응답 헤더 `X-Process-Time` | 모든 엔드포인트의 총 소요 시간(초). Swagger의 Response headers에서 확인 |
+| `/generate`·`/scenes` 응답의 `timing` | `total_seconds`, `text_phase_seconds`(①~④), `image_phase_seconds`(⑤~⑦, 장면 3개 병렬), `by_step`(단계별 호출 수·합계·최대·실패 수), `by_scene`(장면별 경과) |
+| `outputs/<run_id>/result.json` | `timing_summary`(위 요약) + `timings`(호출 한 건씩 원본 기록) |
+
+`by_step`의 ⑤~⑦ 합계는 장면 3개를 더한 값이라 실제 경과보다 크다. 실제로 기다린 시간은 `image_phase_seconds`를 본다. `run_tests.py`는 소재마다 이 요약을 출력하고 `outputs/test_summary.json`에도 저장한다.
+
 ---
 
 ## 12. Spring Boot 연동

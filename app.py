@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +22,24 @@ import pipeline
 from schemas import CaseCard, ConfirmedMaterial, MaterialAnalysis, UserMaterialInput
 
 app = FastAPI(title="자원도감 AI")
+
+# 단계별 소요 시간을 서버 콘솔에 찍는다 (pipeline의 "jawon.timing" 로거). uvicorn 로그와 함께 보인다.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
+log = logging.getLogger("jawon.timing")
+
+
+@app.middleware("http")
+async def add_process_time(request: Request, call_next):
+    """모든 요청의 총 소요 시간을 응답 헤더 X-Process-Time(초)에 넣고 콘솔에 한 줄 남긴다."""
+    if request.url.path.startswith("/outputs"):
+        return await call_next(request)
+    t0 = time.time()
+    response = await call_next(request)
+    sec = time.time() - t0
+    response.headers["X-Process-Time"] = f"{sec:.1f}"
+    if request.url.path not in ("/", "/docs", "/openapi.json", "/favicon.ico"):
+        log.info("⏱ %s %s 총 %.1f초 (HTTP %s)", request.method, request.url.path, sec, response.status_code)
+    return response
 
 BASE = Path(__file__).parent
 OUTPUTS = BASE / "outputs"  # /generate 결과(이미지 + 전체 로그)를 실행마다 폴더로 저장
@@ -80,6 +99,7 @@ async def generate(
     if not data and not (name or description):
         raise HTTPException(400, "사진이 없으면 name이나 description 중 하나는 입력해야 합니다.")
     t0 = time.time()
+    log.info("▶ /generate 시작: %s (사진 %d장, %s, %s)", name or "(이름 없음)", len(data), creativity, style)
     try:
         result = await run_in_threadpool(pipeline.generate_from_input, data, user, creativity, provocation, style)
     except Exception as e:  # 게이트웨이 타임아웃 등을 그대로 보여 줌
@@ -121,7 +141,11 @@ async def generate(
             "check_before_use": idea.check_before_use if idea else [],
         })
 
-    log = {
+    timing = pipeline.summarize_timings(result.get("timings", []), time.time() - t0)
+    log.info("■ /generate 완료 %.1f초 = 텍스트 단계 %.1f초 + 이미지 단계 %.1f초 | 장면별 %s",
+             timing["total_seconds"], timing["text_phase_seconds"], timing["image_phase_seconds"],
+             ", ".join(f"{k} {v}초" for k, v in timing["by_scene"].items()) or "-")
+    record = {
         "run_id": run_id,
         "seconds": round(time.time() - t0),
         "input": user.model_dump(exclude_none=True),
@@ -130,6 +154,7 @@ async def generate(
         "provocation": provocation,
         "style": style,
         "thinking": pipeline.THINKING,
+        "timing_summary": timing,
         "timings": result.get("timings", []),
         "child_voices": [v.model_dump() for v in result["voices"]],
         "analysis": result["analysis"].model_dump(),
@@ -140,10 +165,11 @@ async def generate(
                     "verification": s.verification.model_dump() if s.verification else None}
                    for sc, s in zip(scenes, result["scenes"])],
     }
-    (out / "result.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+    (out / "result.json").write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    return {"run_id": run_id, "seconds": log["seconds"], "photos": len(data), "creativity": creativity,
+    return {"run_id": run_id, "seconds": record["seconds"], "photos": len(data), "creativity": creativity,
             "style": style,
+            "timing": timing,  # 단계별·장면별 소요 시간 요약 (원본 기록은 result.json의 timings)
             "scenes": scenes,
             "log_url": f"{base_url}/outputs/{run_id}/result.json"}
 
@@ -161,8 +187,11 @@ async def scenes(photos: list[UploadFile] = File(...), confirmed: str = Form(...
     """③~⑦ 사용자가 확인한 소재(JSON) + 같은 소재 사진 → 유형별 장면 3개."""
     material = ConfirmedMaterial(**json.loads(confirmed))
     data = await read_photos(photos)
+    t0 = time.time()
+    timings = pipeline.start_timing()
     result = pipeline.generate_scenes(material, data)
     return {
+        "timing": pipeline.summarize_timings(timings, time.time() - t0),
         "scenes": [
             {
                 "type": s.pick.type,
