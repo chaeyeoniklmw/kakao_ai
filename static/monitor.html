@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>생성 모니터</title>
+<style>
+  :root { --bg:#faf8f5; --panel:#fff; --fg:#222; --muted:#6b6b6b; --line:#e6e1da; --accent:#d9774b; --c1:#4f7cac; --c2:#c9a227;
+          --ok:#2e7d4f; --bad:#c0392b; --warn:#b8860b; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#1b1a19; --panel:#252321; --fg:#eee; --muted:#a8a29b; --line:#3a3633; --ok:#5fbf86; --bad:#e57368; --warn:#e0b84a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:15px/1.5 -apple-system, "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 20px 16px 48px; display:flex; flex-direction:column; gap:16px; }
+  h1 { font-size: 24px; margin: 0; }
+  h2 { font-size: 17px; margin: 0 0 4px; }
+  .sub, .muted { color: var(--muted); font-size: 13px; margin: 0 0 10px; }
+  .card { background: var(--panel); border:1px solid var(--line); border-radius: 12px; padding: 16px; min-width:0; }
+  .tiles { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+  .tile .v { font-size: 28px; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--muted); font-size: 13px; }
+  .bars { display:flex; align-items:flex-end; gap:4px; height: 180px; position:relative; border-bottom:1px solid var(--line); }
+  .bar { flex:1; min-width:6px; background: var(--c1); border-radius: 3px 3px 0 0; position:relative; cursor: default; }
+  .bar.over { background: var(--accent); }
+  .goal { position:absolute; left:0; right:0; border-top: 1px dashed var(--muted); font-size: 11px; color: var(--muted); }
+  .goal span { position:absolute; right:0; top:-16px; }
+  .steps { display:grid; grid-template-columns: 110px 1fr 50px; gap: 6px 10px; align-items:center; font-size: 13px; }
+  .steps .track { background: var(--line); border-radius: 4px; height: 12px; }
+  .steps .fill { background: var(--c1); height: 12px; border-radius: 4px; }
+  .num { text-align:right; font-variant-numeric: tabular-nums; }
+  .mats { display:grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; }
+  .mhead { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; align-items: baseline; }
+  .mname { font-weight: 600; font-size: 16px; }
+  .photo { width:56px; height:56px; object-fit:cover; border-radius:6px; border:1px solid var(--line); }
+  .sc { display:grid; grid-template-columns: 110px 1fr; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+  .sc img { width:110px; height:82px; object-fit:cover; border-radius:6px; cursor:zoom-in; background: var(--line); }
+  .chip { display:inline-block; font-size:12px; padding:0 6px; border-radius:999px; border:1px solid var(--line); color: var(--muted); margin-right:4px; }
+  .chip.ok { color: var(--ok); border-color: currentColor; } .chip.bad { color: var(--bad); border-color: currentColor; }
+  .stitle { font-weight:600; } .shift { color: var(--muted); font-size: 13px; }
+  .tw { overflow-x:auto; }
+  table { border-collapse: collapse; width:100%; font-size: 14px; }
+  th, td { text-align:left; padding: 6px 8px; border-bottom:1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-size: 12px; font-weight: 500; }
+  tr.pick { cursor:pointer; } tr.pick:hover { background: var(--bg); }
+  .slow { color: var(--warn); }
+  .tip { position:fixed; pointer-events:none; background: var(--panel); border:1px solid var(--line); border-radius: 6px; padding: 4px 8px; font-size: 12px; box-shadow: 0 2px 8px rgba(0,0,0,.15); }
+  .big { position:fixed; inset:0; background: rgba(0,0,0,.8); display:flex; align-items:center; justify-content:center; padding:16px; z-index: 10; }
+  .big img { max-width:100%; max-height:100%; border-radius: 8px; }
+  .live { font-size: 12px; color: var(--muted); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background: var(--ok); margin-right:4px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>생성 모니터</h1>
+    <p class="sub" id="lead">불러오는 중…</p>
+    <div class="live"><span class="dot"></span>15초마다 자동 갱신 · 마지막 갱신 <span id="updated">-</span></div>
+  </header>
+
+  <section class="tiles">
+    <div class="card tile"><div class="l">기록된 실행</div><div class="v" id="tRuns">-</div></div>
+    <div class="card tile"><div class="l">평균 소요 시간</div><div class="v" id="tAvg">-</div></div>
+    <div class="card tile"><div class="l">최근 10회 평균</div><div class="v" id="tRecent">-</div></div>
+    <div class="card tile"><div class="l">3분 이내 비율</div><div class="v" id="tUnder">-</div></div>
+    <div class="card tile"><div class="l">검수 통과율 (장면)</div><div class="v" id="tPass">-</div></div>
+  </section>
+
+  <section class="card">
+    <h2>실행별 소요 시간</h2>
+    <p class="sub">오래된 순 → 최신 순. 주황색은 3분 목표 초과.</p>
+    <div class="bars" id="bars"></div>
+  </section>
+
+  <section class="card">
+    <h2>단계별 평균 소요 시간 (최근 10회)</h2>
+    <p class="sub">한 단계의 첫 시작부터 마지막 끝까지. 오래 걸리는 단계가 속도 개선 대상이에요.</p>
+    <div class="steps" id="steps"></div>
+  </section>
+
+  <section class="card">
+    <h2>소재별 최신 결과</h2>
+    <p class="sub">소재마다 가장 최근 실행의 놀이 장면 3종. 이미지를 누르면 크게 보여요.</p>
+    <div class="mats" id="mats"></div>
+  </section>
+
+  <section class="card">
+    <h2>실행 기록</h2>
+    <div class="tw"><table>
+      <thead><tr><th>시각</th><th>소재</th><th class="num">총 시간(초)</th><th>장면 채널 (탐색 / 변형 / 조합)</th><th class="num">검수</th><th>다시 만들기 원본</th><th>run_id</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table></div>
+  </section>
+</main>
+<script>
+const GOAL = 180, ORDER = ["① 분석", "② 확인", "②.5 아이 시점", "③ 발산", "④ 채점", "⑤ 브리프", "⑥ 렌더링", "⑦ 검수"];
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const fmtTime = (rid) => `${rid.slice(4, 6)}/${rid.slice(6, 8)} ${rid.slice(9, 11)}:${rid.slice(11, 13)}`;
+const mean = (a) => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+const tip = el("div", "tip"); tip.hidden = true; document.body.appendChild(tip);
+
+function zoom(src) { const b = el("div", "big"); const i = el("img"); i.src = src; b.append(i); b.onclick = () => b.remove(); document.body.appendChild(b); }
+
+function stepSpans(run) {  // 단계별 첫 시작~마지막 끝
+  const m = new Map();
+  for (const t of run.timings || []) {
+    const e = m.get(t.step) || { s: Infinity, e: -Infinity };
+    e.s = Math.min(e.s, t.start); e.e = Math.max(e.e, t.start + t.seconds); m.set(t.step, e);
+  }
+  return m;
+}
+
+function render(runs) {
+  runs = runs.filter((r) => r.seconds != null && (r.timings || []).length && r.seconds >= 30);  // 모의 실행 제외
+  const secs = runs.map((r) => r.seconds);
+  const scenes = runs.flatMap((r) => r.scenes);
+  const last = runs[0];
+  $("lead").textContent = last
+    ? `가장 최근 실행(${last.material ?? "이름 없음"})은 ${last.seconds}초 걸렸어요. 목표는 ${GOAL}초(3분) 이내예요.`
+    : "아직 기록된 실행이 없어요. /generate 로 한 번 실행하면 여기에 나타나요.";
+  $("tRuns").textContent = runs.length + "회";
+  $("tAvg").textContent = runs.length ? Math.round(mean(secs)) + "초" : "-";
+  $("tRecent").textContent = runs.length ? Math.round(mean(secs.slice(0, 10))) + "초" : "-";
+  $("tUnder").textContent = runs.length ? Math.round(100 * secs.filter((s) => s <= GOAL).length / runs.length) + "%" : "-";
+  $("tPass").textContent = scenes.length ? Math.round(100 * scenes.filter((s) => s.verified).length / scenes.length) + "%" : "-";
+
+  // 실행별 막대
+  const bars = $("bars"), max = Math.max(GOAL, ...secs, 1) * 1.1;
+  bars.replaceChildren();
+  const goal = el("div", "goal"); goal.style.bottom = (GOAL / max * 100) + "%"; goal.append(el("span", null, "3분 목표")); bars.append(goal);
+  for (const r of runs.slice(0, 60).reverse()) {
+    const b = el("div", "bar" + (r.seconds > GOAL ? " over" : "")); b.style.height = (r.seconds / max * 100) + "%";
+    b.onpointermove = (ev) => { tip.hidden = false; tip.textContent = `${fmtTime(r.run_id)} · ${r.material ?? ""} · ${r.seconds}초`; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px"; };
+    b.onpointerleave = () => { tip.hidden = true; };
+    bars.append(b);
+  }
+
+  // 단계별 평균
+  const recent = runs.slice(0, 10), acc = new Map();
+  for (const r of recent) for (const [step, v] of stepSpans(r)) { (acc.get(step) || acc.set(step, []).get(step)).push(v.e - v.s); }
+  const stepRows = [...acc].map(([step, v]) => [step, mean(v)]).sort((a, b) => (ORDER.indexOf(a[0]) + 99) % 99 - (ORDER.indexOf(b[0]) + 99) % 99 || a[0].localeCompare(b[0]));
+  const smax = Math.max(1, ...stepRows.map((x) => x[1]));
+  $("steps").replaceChildren(...stepRows.flatMap(([step, v]) => {
+    const tr = el("div", "track"), f = el("div", "fill"); f.style.width = (v / smax * 100) + "%"; tr.append(f);
+    return [el("div", null, step), tr, el("div", "num", Math.round(v) + "s")];
+  }));
+
+  // 소재별 최신 결과
+  const seen = new Set(), latest = runs.filter((r) => { const k = r.material ?? r.run_id; if (seen.has(k)) return false; seen.add(k); return true; });
+  $("mats").replaceChildren(...latest.map((r) => {
+    const c = el("div", "card"), h = el("div", "mhead");
+    const ok = r.scenes.filter((s) => s.verified).length;
+    h.append(el("span", "mname", r.material ?? "이름 없음"), el("span", "muted", `${fmtTime(r.run_id)} · ${r.seconds}초 · 검수 ${ok}/${r.scenes.length}`));
+    c.append(h);
+    if (r.photo_url) { const p = el("img", "photo"); p.src = r.photo_url; p.alt = "입력 사진"; c.append(p); }
+    for (const s of r.scenes) {
+      const row = el("div", "sc");
+      if (s.image_url) { const im = el("img"); im.src = s.image_url; im.alt = s.type; im.onclick = () => zoom(s.image_url); row.append(im); } else row.append(el("div", "muted", "이미지 없음"));
+      const tx = el("div"), chips = el("div");
+      chips.append(el("span", "chip", s.type), el("span", "chip", s.channel ?? "-"),
+                   el("span", "chip " + (s.verified ? "ok" : "bad"), (s.verified ? "통과" : "미통과") + (s.attempts > 1 ? ` (${s.attempts}회)` : "")));
+      tx.append(chips, el("div", "stitle", s.title ?? "-"), el("div", "shift", s.use_shift ?? ""));
+      if (s.child_says) tx.append(el("div", "shift", `“${s.child_says}”`));
+      row.append(tx); c.append(row);
+    }
+    return c;
+  }));
+
+  // 표
+  $("rows").replaceChildren(...runs.map((r) => {
+    const tr = el("tr");
+    const cells = [fmtTime(r.run_id), r.material ?? "-", r.seconds, r.scenes.map((s) => s.channel ?? "-").join(" / "),
+                   `${r.scenes.filter((s) => s.verified).length}/${r.scenes.length}`, r.regenerated_from ?? "", r.run_id];
+    cells.forEach((v, i) => { const td = el("td", i === 2 || i === 4 ? "num" : null, v); if (i === 2 && v > GOAL) td.classList.add("slow"); tr.append(td); });
+    return tr;
+  }));
+}
+
+async function load() {
+  try {
+    const r = await fetch("/api/runs");
+    if (!r.ok) throw new Error(r.status);
+    render(await r.json());
+    $("updated").textContent = new Date().toLocaleTimeString("ko-KR");
+  } catch (e) {
+    $("updated").textContent = "불러오기 실패 (" + e.message + ")";
+  }
+}
+load();
+setInterval(load, 15000);
+</script>
+</body>
+</html>
