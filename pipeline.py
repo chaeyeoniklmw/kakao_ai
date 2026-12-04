@@ -62,13 +62,15 @@ IMAGE_SIZE = os.getenv("IMAGE_SIZE", "1K")          # BAZE Gemini 이미지: 1K 
 IMAGE_ASPECT = os.getenv("IMAGE_ASPECT", "4:3")
 IMAGE_STYLE = os.getenv("IMAGE_STYLE", "clay_real")  # prompts/styles/<이름>.txt — clay_real(기본) | clay | sketch
 
-# 단계별 thinking 수준 (low | medium | high). 소요 시간의 대부분이 ②.5~④에서 나와 조절할 수 있게 둔다.
-# 기본값은 2~3분 목표에 맞춘 값: ④ 채점 low는 보고서(A안)에서 품질 유지 확인, ②.5는 medium(B안 측정치 40초 → 21초).
-# ③ 발산은 창의성의 핵심이라 high를 유지하고, 대신 유형별 3개 호출로 나눠 동시에 돌린다 (PARALLEL_IDEATE).
+# 단계별 thinking 수준 (low | medium | high). 창의성과 시간의 균형:
+# - ②.5 아이 시점: high. 대신 ① 분석과 동시에 돌려 기다리는 시간을 겹친다 (사용자 입력 + 사진으로 바로 시작)
+# - ③ 발산: medium. 유형별 3개 호출로 나눠 동시에 돌린다 (PARALLEL_IDEATE). high는 호출 하나가 130초까지
+#   늘어져 전체를 붙잡았다. 엉뚱함은 아이 시점(high)과 유형별 아이 배정, 엄격한 채점이 맡는다
+# - ④ 채점: medium. 유형별 4개씩만 채점하므로 low와 시간 차이가 작고, low는 흔한 놀이에도 놀라움 점수를 후하게 줬다
 THINKING = {
-    "voices": os.getenv("THINKING_VOICES", "medium"),  # ②.5 아이 시점
-    "ideate": os.getenv("THINKING_IDEATE", "high"),    # ③ 발산
-    "score":  os.getenv("THINKING_SCORE", "low"),      # ④ 채점
+    "voices": os.getenv("THINKING_VOICES", "high"),    # ②.5 아이 시점
+    "ideate": os.getenv("THINKING_IDEATE", "medium"),  # ③ 발산
+    "score":  os.getenv("THINKING_SCORE", "medium"),   # ④ 채점
 }
 # ③④를 유형(탐색·변형·조합)별 3개 호출로 나눠 동시에 실행한다. 0이면 예전처럼 한 번에 12개 생성·채점.
 PARALLEL_IDEATE = os.getenv("PARALLEL_IDEATE", "1") != "0"      # prompts/styles/<이름>.txt — clay(기본) | sketch
@@ -87,8 +89,8 @@ TYPE_PREFIX = {"탐색": "E", "변형": "T", "조합": "C"}  # 아이디어 id �
 #   w_surprise    ④ surprise(아이의 논리) 점수 가중치
 CREATIVITY = {
     "safe":     {"voices": 0, "min_from": 0, "w_surprise": 0},  # 검증된 패턴 위주, 가장 빠름
-    "balanced": {"voices": 4, "min_from": 1, "w_surprise": 2},  # 기본값
-    "wild":     {"voices": 6, "min_from": 2, "w_surprise": 4},  # 어른이 상상 못한 놀이를 적극 선택
+    "balanced": {"voices": 6, "min_from": 2, "w_surprise": 2},  # 기본값. 유형마다 아이 2명씩 맡는다
+    "wild":     {"voices": 9, "min_from": 3, "w_surprise": 4},  # 어른이 상상 못한 놀이를 적극 선택. 유형마다 3명
 }
 MAX_RENDER_RETRY = int(os.getenv("MAX_RENDER_RETRY", "1"))  # ⑦ 검수 실패 시 재생성 횟수 (1회 = 약 30~40초 추가)
 MIN_TOTAL = 12            # ④ 이 점수 미만이면 해당 유형은 "적합한 장면 없음"
@@ -299,11 +301,17 @@ def analyze_material(photos: list[bytes], user_input: UserMaterialInput) -> Mate
 
 # ── 2.5 아이 시점 발산 ──────────────────────────────────────
 @timed("②.5 아이 시점")
-def imagine_children(material: ConfirmedMaterial, n: int,
-                     provocation: Optional[str] = None) -> list[ChildVoice]:
+def imagine_children(material, n: int, provocation: Optional[str] = None,
+                     photos: list[bytes] = ()) -> list[ChildVoice]:
     """서로 다른 기질의 아이 n명이 소재를 처음 만나는 장면을 관찰 기록처럼 상상한다.
-    어른 기획자의 '용도' 중심 발상을 깨기 위해 ③ 발산과 별도 호출로 분리한다."""
-    contents = [block("confirmed_material", material.model_dump())]
+    어른 기획자의 '용도' 중심 발상을 깨기 위해 ③ 발산과 별도 호출로 분리한다.
+    material이 UserMaterialInput이면 ① 분석을 기다리지 않고 사용자 입력 + 사진(대표 1장)으로 바로 시작한다."""
+    if isinstance(material, UserMaterialInput):
+        contents = [block("material_input", material.for_prompt())]
+        if photos:
+            contents += ["[소재 사진]", img_part(photos[0])]
+    else:
+        contents = [block("confirmed_material", material.model_dump())]
     if provocation:
         contents.append(block("provocation", provocation))
     contents.append(f"서로 다른 아이 {n}명의 첫 만남을 기록하라.")
@@ -316,14 +324,17 @@ def imagine_children(material: ConfirmedMaterial, n: int,
 @timed("③ 발산")
 def ideate(material: ConfirmedMaterial, cases: list[CaseCard],
            voices: list[ChildVoice] = (), min_from_voices: int = 0,
-           play_type: Optional[str] = None) -> list[Idea]:
-    """play_type을 주면 그 유형만 N_PER_TYPE개 만든다 (유형별 병렬 실행용). None이면 세 유형 모두."""
+           play_type: Optional[str] = None, assigned: list[str] = ()) -> list[Idea]:
+    """play_type을 주면 그 유형만 N_PER_TYPE개 만든다 (유형별 병렬 실행용). None이면 세 유형 모두.
+    assigned: 이 유형이 출발점으로 맡은 아이 기록 id. 유형마다 다른 아이를 맡겨 세 유형이 같은 발상에 몰리지 않게 한다."""
     contents = [
         block("confirmed_material", material.model_dump()),
         block("case_library", [c.model_dump(exclude={"media"}) for c in cases]),
     ]
     if voices:
         contents.append(block("child_voices", [v.model_dump() for v in voices]))
+    if assigned:
+        contents.append(block("assigned_voices", list(assigned)))
     if play_type:
         contents.append(block("target_type", play_type))
         contents.append(f"{play_type} 유형의 아이디어만 정확히 {N_PER_TYPE}개 만들어라. 다른 유형은 만들지 않는다.")
@@ -363,20 +374,36 @@ def total_of(s: Score, w_surprise: int = CREATIVITY["balanced"]["w_surprise"]) -
             + s.visualizability + s.care_noted - (5 if s.case_copy else 0))
 
 
+def eligible(ideas: list[Idea], scores: list[Score], play_type: str, w_surprise: int) -> list[tuple]:
+    """선택 조건을 통과한 (아이디어, 점수)를 합계 높은 순으로."""
+    by_id = {s.idea_id: s for s in scores}
+    cands = [(i, by_id[i.id]) for i in ideas
+             if i.type == play_type and i.id in by_id and by_id[i.id].type_fit > 1
+             and by_id[i.id].feasible and not by_id[i.id].violates_constraint
+             and total_of(by_id[i.id], w_surprise) >= MIN_TOTAL]
+    cands.sort(key=lambda p: (total_of(p[1], w_surprise), p[1].material_specificity), reverse=True)
+    return cands
+
+
+def backups_for(picks: list[TypePick], ideas: list[Idea], scores: list[Score], w_surprise: int) -> dict:
+    """유형별 예비 후보: 이미지 모델이 그림을 거부하면 같은 유형의 다음 순위로 바꿔 그린다.
+    다른 두 장면과 감각 채널이 겹치지 않는 것만."""
+    out = {}
+    for p in picks:
+        others = {q.idea.channel for q in picks if q is not p and q.idea}
+        out[p.type] = [TypePick(type=p.type, idea=i, total=total_of(sc, w_surprise), reason=sc.reason,
+                                improvement=sc.improvement)
+                       for i, sc in eligible(ideas, scores, p.type, w_surprise)
+                       if (p.idea is None or i.id != p.idea.id) and i.channel not in others]
+    return out
+
+
 def pick_best(ideas: list[Idea], scores: list[Score], w_surprise: int = 2,
               top_k: int = 4) -> list[TypePick]:
     """유형별 1개씩 고르되, 세 장면의 감각 채널이 서로 다르도록 조합 전체의 합계를 최대화한다.
     feasible=False(특수 장비 필요)나 violates_constraint=True(알려진 제약 위반)는 제외."""
-    by_id = {s.idea_id: s for s in scores}
     types = ("탐색", "변형", "조합")
-    pools = []
-    for t in types:
-        cands = [(i, by_id[i.id]) for i in ideas
-                 if i.type == t and i.id in by_id and by_id[i.id].type_fit > 1
-                 and by_id[i.id].feasible and not by_id[i.id].violates_constraint
-                 and total_of(by_id[i.id], w_surprise) >= MIN_TOTAL]
-        cands.sort(key=lambda p: (total_of(p[1], w_surprise), p[1].material_specificity), reverse=True)
-        pools.append(cands[:top_k] or [None])
+    pools = [eligible(ideas, scores, t, w_surprise)[:top_k] or [None] for t in types]
 
     def combo_key(combo):
         chosen = [c for c in combo if c]
@@ -529,10 +556,12 @@ class SceneResult:
 
 
 def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
-               voices: list[ChildVoice] = (), style: str = IMAGE_STYLE) -> SceneResult:
+               voices: list[ChildVoice] = (), style: str = IMAGE_STYLE,
+               backups: list[TypePick] = ()) -> SceneResult:
     res = SceneResult(pick=pick)
     if pick.idea is None:
         return res
+    backups = list(backups)
     voice = next((v for v in voices if v.id == pick.idea.from_voice), None)
     refs = photos[:3]  # 참조는 최대 3장: 소재가 가장 잘 보이는 사진을 앞에 두도록 프론트에서 정렬
     fix_hint = None
@@ -544,10 +573,18 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
             image, mime = render(prompt, refs)
         except Exception as e:
             # 이미지 모델이 빈 응답·차단을 돌려주는 경우가 있다 (예: "No response parts returned").
-            # 이 장면만 표현을 바꿔 다시 시도하고, 끝내 실패해도 다른 장면은 정상 반환한다.
+            # 같은 장면을 다시 그려도 대개 또 막히므로, 같은 유형의 다음 순위 아이디어로 바꿔 그린다.
+            # 예비 후보가 없으면 표현만 바꿔 다시 시도한다. 끝내 실패해도 다른 장면은 정상 반환한다.
             res.error = f"{type(e).__name__}: {e}"[:300]
-            fix_hint = ("Describe the same activity again in simple, calm, everyday words, "
-                        "with the children's hands at table or floor height.")
+            if backups:
+                pick = backups.pop(0)
+                res.pick = pick
+                voice = next((v for v in voices if v.id == pick.idea.from_voice), None)
+                fix_hint = None
+                log_time.info("↪ [%s] 그림 생성 거부 → 다음 후보로 교체: %s", pick.type, pick.idea.title)
+            else:
+                fix_hint = ("Describe the same activity again in simple, calm, everyday words, "
+                            "with the children's hands at table or floor height.")
             continue
         res.brief, res.prompt, res.image, res.image_mime = brief, prompt, image, mime
         res.error = None
@@ -563,26 +600,36 @@ def make_scene(pick: TypePick, material: ConfirmedMaterial, photos: list[bytes],
     return res
 
 
-def _ideate_and_score(material, cases, voices, min_from, play_type):
+def _ideate_and_score(material, cases, voices, min_from, play_type, assigned):
     """유형 하나의 ③ 발산 → ④ 채점. 세 유형이 동시에 돈다."""
     SCENE.set(play_type)
-    ideas = ideate(material, cases, voices, min_from, play_type)
+    ideas = ideate(material, cases, voices, min_from, play_type, assigned)
     return ideas, score(ideas, material, cases)
+
+
+def assign_voices(voices: list[ChildVoice]) -> dict:
+    """아이 기록을 유형별로 나눠 맡긴다 (V1→탐색, V2→변형, V3→조합, V4→탐색 ...).
+    병렬 호출은 서로를 볼 수 없어, 나누지 않으면 세 유형이 가장 눈에 띄는 아이 한 명에게 몰린다."""
+    types = list(TYPE_PREFIX)
+    return {t: [v.id for v in voices[k::3]] for k, t in enumerate(types)}
 
 
 def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
                     creativity: str = "balanced", provocation: Optional[str] = None,
-                    style: str = IMAGE_STYLE) -> dict:
+                    style: str = IMAGE_STYLE, voices: Optional[list[ChildVoice]] = None) -> dict:
     """③~⑦. PARALLEL_IDEATE이면 ③④를 유형별로 동시에 돌린다. 세 유형이 모두 채점된 뒤에 pick_best가
-    세 장면의 감각 채널이 겹치지 않는 조합을 고르고, ⑤~⑦은 장면 3개를 동시에 그린다."""
+    세 장면의 감각 채널이 겹치지 않는 조합을 고르고, ⑤~⑦은 장면 3개를 동시에 그린다.
+    voices를 주면(① 분석과 동시에 미리 만든 경우) ②.5를 다시 부르지 않는다."""
     mode = CREATIVITY[creativity]
     cases = select_cases(material, load_cases())
-    voices = imagine_children(material, mode["voices"], provocation) if mode["voices"] else []
+    if voices is None:
+        voices = imagine_children(material, mode["voices"], provocation) if mode["voices"] else []
     ctx = contextvars.copy_context()  # 스레드마다 TIMINGS 리스트를 공유하도록 복사해서 실행
     if PARALLEL_IDEATE:
+        lanes = assign_voices(voices)
         with ThreadPoolExecutor(max_workers=3) as ex:
-            futs = [ex.submit(ctx.copy().run, _ideate_and_score, material, cases, voices, mode["min_from"], t)
-                    for t in TYPE_PREFIX]
+            futs = [ex.submit(ctx.copy().run, _ideate_and_score, material, cases, voices, mode["min_from"], t,
+                              lanes[t]) for t in TYPE_PREFIX]
             parts = [f.result() for f in futs]
         ideas = [i for p in parts for i in p[0]]
         scores = [s for p in parts for s in p[1]]
@@ -591,9 +638,11 @@ def generate_scenes(material: ConfirmedMaterial, photos: list[bytes],
         scores = score(ideas, material, cases)
     picks = pick_best(ideas, scores, mode["w_surprise"])
 
+    backups = backups_for(picks, ideas, scores, mode["w_surprise"])
+
     def run(p):
         SCENE.set(p.type)
-        return make_scene(p, material, photos, voices, style)
+        return make_scene(p, material, photos, voices, style, backups.get(p.type, []))
 
     with ThreadPoolExecutor(max_workers=3) as ex:  # 유형 3개 병렬 렌더링
         scenes = list(ex.map(lambda p: ctx.copy().run(run, p), picks))
@@ -619,7 +668,13 @@ def generate_from_input(photos: list[bytes], user_input: UserMaterialInput,
                         style: str = IMAGE_STYLE) -> dict:
     """소재 사진(선택) + 입력 → 텍스트 모델(분석·아이 시점·발산·채점·브리프) → 이미지 모델(장면 3장)."""
     timings = start_timing()
-    analysis = analyze_material(photos, user_input)
+    n_voices = CREATIVITY[creativity]["voices"]
+    ctx = contextvars.copy_context()
+    with ThreadPoolExecutor(max_workers=2) as ex:  # ① 분석과 ②.5 아이 시점을 동시에
+        f_voices = (ex.submit(ctx.copy().run, imagine_children, user_input, n_voices, provocation, photos)
+                    if n_voices else None)
+        analysis = analyze_material(photos, user_input)
+        voices = f_voices.result() if f_voices else []
     material = auto_confirm(analysis, user_input)
-    result = generate_scenes(material, photos, creativity, provocation, style)
+    result = generate_scenes(material, photos, creativity, provocation, style, voices=voices)
     return {"analysis": analysis, "material": material, **result, "timings": timings}
