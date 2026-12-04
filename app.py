@@ -170,6 +170,42 @@ async def regenerate(request: Request, run_id: str):
                               prev.get("style", pipeline.IMAGE_STYLE), regenerated_from=run_id)
 
 
+@app.get("/monitor", include_in_schema=False)
+def monitor():
+    """생성 시간·결과 모니터링 화면. outputs/에 새 실행이 저장되면 자동으로 반영된다."""
+    return FileResponse(BASE / "static" / "monitor.html")
+
+
+@app.get("/api/runs", tags=["모니터링"])
+def list_runs(request: Request, limit: int = 100):
+    """저장된 실행 기록 요약(최신순). 모니터링 화면이 주기적으로 불러 간다."""
+    base_url = str(request.base_url).rstrip("/")
+    runs = []
+    for f in sorted(OUTPUTS.glob("*/result.json"), reverse=True)[:limit]:
+        try:
+            r = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue  # 쓰는 중이거나 깨진 기록은 건너뜀
+        rid = f.parent.name
+        photo = f.parent / "input_1.jpg"
+        runs.append({
+            "run_id": rid,
+            "regenerated_from": r.get("regenerated_from"),
+            "seconds": r.get("seconds"),
+            "material": (r.get("input") or {}).get("name"),
+            "input": r.get("input"),
+            "creativity": r.get("creativity"),
+            "style": r.get("style"),
+            "photo_url": f"{base_url}/outputs/{rid}/input_1.jpg" if photo.exists() else None,
+            "timings": r.get("timings", []),
+            "scenes": [{k: sc.get(k) for k in ("type", "channel", "title", "use_shift", "child_says", "caption",
+                                                "verified", "attempts", "error")}
+                       | {"image_url": next((f"{base_url}/outputs/{rid}/{im.name}" for im in f.parent.glob(f"{sc.get('type')}.*")), None)}
+                       for sc in r.get("scenes", [])],
+        })
+    return runs
+
+
 @app.post("/analyze", response_model=MaterialAnalysis)
 async def analyze(photos: list[UploadFile] = File(...), user_input: str = Form("{}")):
     """① 사진 1~5장 + 사용자 입력(JSON 문자열) → 세 그룹 분석 결과(AI 초안).
