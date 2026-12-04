@@ -84,11 +84,14 @@
   <section id="resultSec" hidden>
     <h2>2. 놀이 장면</h2>
     <div class="scenes" id="scenes"></div>
+    <button id="regenBtn">같은 입력으로 다시 만들기</button>
+    <div class="status" id="s2"></div>
   </section>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
 let files = [];
+let lastRunId = null;
 
 $("photos").addEventListener("change", (e) => {
   files = [...e.target.files].slice(0, 5);
@@ -144,10 +147,26 @@ $("generateBtn").onclick = async () => {
     }
     const res = await post("/generate", fd);
     stop(); $("s1").textContent = `완료 (${res.seconds}초)`;
+    lastRunId = res.run_id; $("s2").textContent = "";
     renderScenes(res.scenes);
   } catch (e) {
     stop(); $("s1").className = "status err"; $("s1").textContent = "생성 실패: " + e.message;
   } finally { $("generateBtn").disabled = false; }
+};
+
+// 저장된 입력·사진으로 모델 전체를 다시 돌린다 (결과는 매번 새로 생성)
+$("regenBtn").onclick = async () => {
+  if (!lastRunId) return;
+  $("regenBtn").disabled = true; $("generateBtn").disabled = true;
+  const stop = timer($("s2"), "같은 입력으로 다시 만드는 중… 3~5분 걸립니다");
+  try {
+    const res = await post(`/regenerate/${encodeURIComponent(lastRunId)}`, new FormData());
+    stop(); $("s2").className = "status"; $("s2").textContent = `다시 만들기 완료 (${res.seconds}초)`;
+    lastRunId = res.run_id;
+    renderScenes(res.scenes);
+  } catch (e) {
+    stop(); $("s2").className = "status err"; $("s2").textContent = "다시 만들기 실패: " + e.message;
+  } finally { $("regenBtn").disabled = false; $("generateBtn").disabled = false; }
 };
 
 function renderScenes(scenes) {

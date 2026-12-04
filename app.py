@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, Optional
@@ -79,13 +80,19 @@ async def generate(
                              constraints=constraints, interest=interest)
     if not data and not (name or description):
         raise HTTPException(400, "사진이 없으면 name이나 description 중 하나는 입력해야 합니다.")
+    return await run_and_save(request, data, user, creativity, provocation, style)
+
+
+async def run_and_save(request: Request, data: list[bytes], user: UserMaterialInput, creativity: str,
+                       provocation: Optional[str], style: str, regenerated_from: Optional[str] = None) -> dict:
+    """모델을 처음부터 끝까지 한 번 돌리고, 결과를 outputs/<run_id>/에 새 폴더로 저장한다."""
     t0 = time.time()
     try:
         result = await run_in_threadpool(pipeline.generate_from_input, data, user, creativity, provocation, style)
     except Exception as e:  # 게이트웨이 타임아웃 등을 그대로 보여 줌
         raise HTTPException(502, f"{type(e).__name__}: {e}") from e
 
-    run_id = datetime.now().strftime("%Y%m%d-%H%M%S")
+    run_id = datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]  # 동시·연속 요청이 같은 초에 끝나도 겹치지 않게
     out = OUTPUTS / run_id
     out.mkdir()
     for i, p in enumerate(data, 1):
@@ -123,6 +130,7 @@ async def generate(
 
     log = {
         "run_id": run_id,
+        "regenerated_from": regenerated_from,
         "seconds": round(time.time() - t0),
         "input": user.model_dump(exclude_none=True),
         "photos": len(data),
@@ -142,10 +150,24 @@ async def generate(
     }
     (out / "result.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
 
-    return {"run_id": run_id, "seconds": log["seconds"], "photos": len(data), "creativity": creativity,
+    return {"run_id": run_id, "regenerated_from": regenerated_from, "seconds": log["seconds"], "photos": len(data), "creativity": creativity,
             "style": style,
             "scenes": scenes,
             "log_url": f"{base_url}/outputs/{run_id}/result.json"}
+
+
+@app.post("/regenerate/{run_id}", tags=["결과 테스트"])
+async def regenerate(request: Request, run_id: str):
+    """**같은 입력으로 다시 만들기.** 이전 실행(`run_id`)에 저장된 입력값·사진으로 모델 전체(분석 → … → 렌더링 → 검수)를
+    처음부터 다시 돌린다. 결과는 매번 새로 생성되며(캐시 없음), 새 `run_id` 폴더에 저장된다. 원래 결과는 그대로 남는다."""
+    src = OUTPUTS / run_id
+    if "/" in run_id or ".." in run_id or not (src / "result.json").is_file():
+        raise HTTPException(404, f"실행 기록을 찾을 수 없습니다: {run_id}")
+    prev = json.loads((src / "result.json").read_text(encoding="utf-8"))
+    data = [p.read_bytes() for p in sorted(src.glob("input_*.jpg"), key=lambda p: int(p.stem.split("_")[1]))]
+    user = UserMaterialInput(**prev.get("input", {}))
+    return await run_and_save(request, data, user, prev.get("creativity", "balanced"), prev.get("provocation"),
+                              prev.get("style", pipeline.IMAGE_STYLE), regenerated_from=run_id)
 
 
 @app.post("/analyze", response_model=MaterialAnalysis)
