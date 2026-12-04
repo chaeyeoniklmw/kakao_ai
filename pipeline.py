@@ -237,8 +237,8 @@ def select_cases(material: ConfirmedMaterial, cases: list[CaseCard], k: int = 5)
 def analyze_material(photos: list[bytes], user_input: UserMaterialInput) -> MaterialAnalysis:
     if len(photos) > 5:
         raise ValueError("소재 사진은 최대 5장")
-    if not photos and not (user_input.name or user_input.description):
-        raise ValueError("사진이 없으면 소재 이름이나 생김새 설명(description)이 필요합니다")
+    if not photos and not user_input.name:
+        raise ValueError("사진이 없으면 소재 이름이 필요합니다")
     contents: list = [block("user_input", user_input.model_dump(exclude_none=True) or "입력 없음")]
     if not photos:
         contents.append(block("photos", "없음 — 사용자 입력만으로 추정"))
