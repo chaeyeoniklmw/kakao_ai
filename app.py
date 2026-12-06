@@ -301,7 +301,8 @@ async def regenerate(request: Request, run_id: str):
 
 
 @app.post("/regenerate/{run_id}/{play_type}", tags=["생성"])
-async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐색", "변형", "조합"]):
+async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐색", "변형", "조합"],
+                         additional_prompt: Optional[str] = None):
     """**재생성(유형별): 한 장면만 다른 아이디어로 바꾸기.** 나머지 두 장면은 그대로 둔다.
 
     이전 실행에 저장된 후보 12개와 점수에서 그 유형의 다음 순위 후보를 골라 ⑤ 브리프 → ⑥ 렌더링 → ⑦ 검수만 돌린다
@@ -312,13 +313,17 @@ async def regenerate_one(request: Request, run_id: str, play_type: Literal["탐�
     if material is None:
         raise HTTPException(409, "이 실행 기록에는 확인된 소재 정보가 없어 한 유형만 다시 만들 수 없습니다. 전체 재생성을 쓰세요.")
     user, creativity, provocation, style = prev_settings(prev)
+    extra = (additional_prompt or "").strip()
+    if extra:
+        prompt_note = "재생성 추가 조건: " + extra
+        provocation = "\n".join(part for part in (provocation, prompt_note) if part)
     kept = [sc for sc in prev.get("scenes", []) if sc.get("type") != play_type]
     used = used_titles(prev)
     t0 = time.time()
     result = await call(pipeline.regenerate_types, material, data, (play_type,),
                         avoid_channels=tuple(sc["channel"] for sc in kept if sc.get("channel")),
                         exclude_titles=tuple(used.get(play_type, [])),
-                        creativity=creativity, provocation=provocation, style=style, saved=saved_candidates(prev))
+                        creativity=creativity, provocation=provocation, style=style, saved=None if extra else saved_candidates(prev))
     return save_run(request, t0, data, user, creativity, provocation, style, result,
                     analysis=prev.get("analysis"), regenerated_from=run_id, regenerated_types=[play_type],
                     kept=(src, kept), prev_used=used,
