@@ -9,10 +9,6 @@
 
 FastAPI 서버 하나가 **텍스트 모델(Gemini Flash) → 이미지 모델(Nano Banana)** 순서의 다단계 파이프라인을 실행합니다. 모든 모델 호출은 **BAZE API Gateway**를 거칩니다.
 
-![시스템 구성](images/architecture.png)
-
-![생성 파이프라인](images/pipeline.png)
-
 | 구분 | 내용 |
 |---|---|
 | 언어/프레임워크 | Python 3.10, FastAPI, Pydantic v2 |
@@ -48,7 +44,7 @@ kakao_ai/
 ├── run_tests.py              # test_materials → /generate 일괄 실행
 ├── check_baze.py             # 게이트웨이 연결 확인
 ├── monitor/                  # 생성 모니터 (별도 서버 :8001, outputs/ 읽기 전용)
-├── docs/                     # 사용자·개발자 가이드, 프롬프트 설계, 플로우차트(images/)
+├── docs/                     # 사용자·개발자 가이드, 프롬프트 설계
 ├── requirements.txt
 ├── .env.example              # 환경변수 템플릿 (실제 키는 .env, Git 제외)
 └── outputs/                  # 생성 결과 (Git 제외)
@@ -211,12 +207,11 @@ curl -s -m 900 \
 
 ### 4.2 재생성 · 그림만 다시 그리기
 
-![생성 · 재생성 API](images/regenerate.png)
-
 | 요청 | 다시 도는 단계 | 실측 |
 |---|---|---|
 | `POST /regenerate/{run_id}` | ②.5~⑦ (① 분석은 `confirmed_material` 재사용). 저장값이 없는 예전 기록은 ①부터 | 약 4분 |
 | `POST /regenerate/{run_id}/{play_type}` | ⑤~⑦. 저장된 `ideas`·`scores`에서 그 유형의 다음 순위 후보 선택, 다 쓰면 ②.5~④부터 | 31~62초 |
+| `POST /regenerate/{run_id}/{play_type}?additional_prompt=...` | ②.5~⑦. 추가 조건을 아이 반응 단계에 붙여 후보를 새로 생성 (저장된 후보 재사용 안 함) | 약 4분 |
 | `POST /rerender/{run_id}` | ⑤~⑦. 세 장면의 아이디어 그대로 | 약 1~2분 |
 | `POST /rerender/{run_id}/{play_type}` | ⑤~⑦. 한 장면만 | 35초 |
 

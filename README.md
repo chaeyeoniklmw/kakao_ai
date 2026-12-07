@@ -70,7 +70,7 @@ cp .env.example .env    # BAZE_API_KEY 입력
 |---|---|---|
 | `POST` | `/generate` | 장면 3개 생성 |
 | `POST` | `/regenerate/{run_id}` | 소재 분석만 재사용, 3개 모두 새 아이디어로 |
-| `POST` | `/regenerate/{run_id}/{play_type}` | 1개만 다음 후보로 교체 |
+| `POST` | `/regenerate/{run_id}/{play_type}` | 1개만 다음 후보로 교체. `?additional_prompt=`로 추가 조건을 주면 후보를 새로 생성 |
 | `POST` | `/rerender/{run_id}` | 아이디어 유지, 이미지 3장 재생성 |
 | `POST` | `/rerender/{run_id}/{play_type}` | 아이디어 유지, 이미지 1장 재생성 |
 | `POST` | `/analyze`, `/scenes`, `/cases/extract` | 단계별 호출용 ([DEVELOPER_GUIDE](docs/DEVELOPER_GUIDE.md#4-api-명세)) |
